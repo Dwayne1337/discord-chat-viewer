@@ -146,6 +146,9 @@ function App() {
     (activeTranscript?.length ?? 0) - visibleTranscript.length,
     0,
   )
+  const showWorkspaceDrawers = activeConversation
+    ? showUserInfo || showFiles
+    : false
 
   useEffect(() => {
     if (!activeConversationId && filteredConversations[0]) {
@@ -569,108 +572,78 @@ function App() {
         </aside>
 
         <main className="main-panel">
-          <section className="panel">
-            <div className="panel__heading">
-              <div>
-                <p className="panel__label">Export</p>
-                <h2>Current export scope</h2>
-              </div>
-            </div>
-            <p className="muted">
-              The topbar export button writes the chats that are still visible after
-              your current search and filters.
-            </p>
-
-            <div className="stats-row">
-              <div className="stat">
-                <span>Chats in archive</span>
-                <strong>{formatCount(conversations.length)}</strong>
-              </div>
-              <div className="stat">
-                <span>Total messages</span>
-                <strong>{formatCount(totalMessages)}</strong>
-              </div>
-              <div className="stat">
-                <span>Visible chats</span>
-                <strong>{formatCount(filteredConversations.length)}</strong>
-              </div>
-              <div className="stat">
-                <span>Visible messages</span>
-                <strong>{formatCount(filteredMessages)}</strong>
-              </div>
-              <div className="stat">
-                <span>Blank rows</span>
-                <strong>{formatCount(totalBlankRows)}</strong>
-              </div>
-              <div className="stat">
-                <span>Visible blank rows</span>
-                <strong>{formatCount(filteredBlankRows)}</strong>
-              </div>
-            </div>
-
-            <div className="note-box">
-              <strong>Filtered export</strong>
-              <p>
-                Use the search box, chat type, and inactivity toggle to narrow the
-                list on the left. When you export, only those currently visible
-                chats are written into the new package zip.
-              </p>
-            </div>
-
-            {busyMessage || progress || error ? (
-              <div className="status-box" role={error ? 'alert' : 'status'}>
-                {busyMessage ? <strong>{busyMessage}</strong> : null}
-                {progress ? (
-                  <p>
-                    {progress.phase}
-                    {progress.total > 0
-                      ? ` ${formatCount(progress.current)} / ${formatCount(progress.total)}`
-                      : ''}
-                    {progress.label ? ` - ${progress.label}` : ''}
+          <section className="panel panel--compact">
+            <div className="workspace-summary">
+              <div className="workspace-summary__header">
+                <div>
+                  <h2>Current workspace</h2>
+                  <p className="muted">
+                    Export uses the chats that remain visible after your current
+                    search and filters.
                   </p>
-                ) : null}
-                {error ? <p>{error}</p> : null}
-              </div>
-            ) : null}
-          </section>
-
-          {activeConversation ? (
-            <>
-              <section className="panel">
-                <div className="panel__heading">
-                  <div>
-                    <p className="panel__label">Active chat</p>
-                    <h2 title={activeConversation.displayName}>
-                      {formatDisplayText(activeConversation.displayName)}
-                    </h2>
-                  </div>
-                  <div className="panel__actions">
-                    <span className="meter">
-                      {selectedConversationIds.has(activeConversation.id)
-                        ? 'Selected'
-                        : 'Not selected'}
-                    </span>
-                    <button
-                      className="button button--ghost button--small"
-                      type="button"
-                      onClick={() => setShowUserInfo((current) => !current)}
-                    >
-                      {showUserInfo ? 'Hide user info' : 'Show user info'}
-                    </button>
-                  </div>
                 </div>
+              </div>
 
-                {showUserInfo ? (
-                  <>
-                    <dl className="detail-grid">
-                      <div>
-                        <dt>Folder id</dt>
-                        <dd>{activeConversation.id}</dd>
+              <div
+                className={`workspace-summary__grid${activeConversation ? '' : ' is-export-only'}`}
+              >
+                <section className="summary-card">
+                  <div className="summary-card__header">
+                    <div>
+                      <h3>Export scope</h3>
+                      <p className="summary-card__subline">
+                        The next export only includes the chats visible in the left
+                        column.
+                      </p>
+                    </div>
+                  </div>
+                  <dl className="summary-list">
+                    <div>
+                      <dt>Chats in archive</dt>
+                      <dd>{formatCount(conversations.length)}</dd>
+                    </div>
+                    <div>
+                      <dt>Total messages</dt>
+                      <dd>{formatCount(totalMessages)}</dd>
+                    </div>
+                    <div>
+                      <dt>Visible chats</dt>
+                      <dd>{formatCount(filteredConversations.length)}</dd>
+                    </div>
+                    <div>
+                      <dt>Visible messages</dt>
+                      <dd>{formatCount(filteredMessages)}</dd>
+                    </div>
+                    <div>
+                      <dt>Blank rows</dt>
+                      <dd>{formatCount(totalBlankRows)}</dd>
+                    </div>
+                    <div>
+                      <dt>Visible blank rows</dt>
+                      <dd>{formatCount(filteredBlankRows)}</dd>
+                    </div>
+                  </dl>
+                </section>
+
+                {activeConversation ? (
+                  <section className="summary-card">
+                    <div className="summary-card__header">
+                      <div className="summary-card__title">
+                        <h3 title={activeConversation.displayName}>
+                          {formatDisplayText(activeConversation.displayName)}
+                        </h3>
+                        <p className="summary-card__subline">
+                          {labelForKind(activeConversation.kind)}
+                        </p>
                       </div>
-                      <div>
-                        <dt>Type</dt>
-                        <dd>{labelForKind(activeConversation.kind)}</dd>
-                      </div>
+                      <span className="meter">
+                        {selectedConversationIds.has(activeConversation.id)
+                          ? 'Selected'
+                          : 'Not selected'}
+                      </span>
+                    </div>
+
+                    <dl className="summary-list">
                       <div>
                         <dt>Messages</dt>
                         <dd>{formatCount(activeConversation.messageCount)}</dd>
@@ -680,16 +653,8 @@ function App() {
                         <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
                       </div>
                       <div>
-                        <dt>Files</dt>
-                        <dd>{formatCount(activeConversation.fileCount)}</dd>
-                      </div>
-                      <div>
-                        <dt>Archive size</dt>
-                        <dd>{formatBytes(activeConversation.totalBytes)}</dd>
-                      </div>
-                      <div>
                         <dt>Last activity</dt>
-                        <dd>
+                        <dd title={activeConversation.lastActivityAt ?? 'Unknown'}>
                           {activeConversation.lastActivityAt
                             ? formatDateTime(activeConversation.lastActivityAt)
                             : 'Unknown'}
@@ -697,33 +662,178 @@ function App() {
                       </div>
                     </dl>
 
-                    {activeConversation.serverName || activeConversation.participants.length ? (
-                      <div className="stack">
-                        {activeConversation.serverName ? (
-                          <div>
-                            <h3>Server</h3>
-                            <p title={activeConversation.serverName}>
-                              {formatDisplayText(activeConversation.serverName)}
-                            </p>
-                          </div>
-                        ) : null}
-
-                        {activeConversation.participants.length ? (
-                          <div>
-                            <h3>Participants</h3>
-                            <p title={activeConversation.participants.join(', ')}>
-                              {activeConversation.participants
-                                .map((participant) => formatDisplayText(participant))
-                                .join(', ')}
-                            </p>
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </>
+                    <div className="summary-card__footer">
+                      <button
+                        className="button button--ghost button--small"
+                        type="button"
+                        onClick={() => setShowUserInfo((current) => !current)}
+                      >
+                        {showUserInfo ? 'Hide user info' : 'Show user info'}
+                      </button>
+                    </div>
+                  </section>
                 ) : null}
-              </section>
 
+                {activeConversation ? (
+                  <section className="summary-card">
+                    <div className="summary-card__header">
+                      <div>
+                        <h3>Package contents</h3>
+                        <p className="summary-card__subline">
+                          {activeConversation.fileCount
+                            ? `${formatCount(activeConversation.fileCount)} files packaged with this chat.`
+                            : 'No files packaged with this chat.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <dl className="summary-list">
+                      <div>
+                        <dt>Folder id</dt>
+                        <dd title={activeConversation.id}>{activeConversation.id}</dd>
+                      </div>
+                      <div>
+                        <dt>Archive size</dt>
+                        <dd>{formatBytes(activeConversation.totalBytes)}</dd>
+                      </div>
+                      <div>
+                        <dt>Participants</dt>
+                        <dd>{formatCount(activeConversation.participants.length)}</dd>
+                      </div>
+                      <div>
+                        <dt>Server</dt>
+                        <dd title={activeConversation.serverName ?? 'None'}>
+                          {activeConversation.serverName
+                            ? formatDisplayText(activeConversation.serverName)
+                            : 'None'}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <div className="summary-card__footer">
+                      <button
+                        className="button button--ghost button--small"
+                        type="button"
+                        onClick={() => setShowFiles((current) => !current)}
+                      >
+                        {showFiles ? 'Hide files' : 'Show files'}
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
+              </div>
+
+              {busyMessage || progress || error ? (
+                <div className="status-box" role={error ? 'alert' : 'status'}>
+                  {busyMessage ? <strong>{busyMessage}</strong> : null}
+                  {progress ? (
+                    <p>
+                      {progress.phase}
+                      {progress.total > 0
+                        ? ` ${formatCount(progress.current)} / ${formatCount(progress.total)}`
+                        : ''}
+                      {progress.label ? ` - ${progress.label}` : ''}
+                    </p>
+                  ) : null}
+                  {error ? <p>{error}</p> : null}
+                </div>
+              ) : null}
+
+              {showWorkspaceDrawers ? (
+                <div className="workspace-summary__drawers">
+                  {showUserInfo ? (
+                    <section className="summary-drawer">
+                      <h3>User info</h3>
+                      <dl className="detail-grid">
+                        <div>
+                          <dt>Folder id</dt>
+                          <dd>{activeConversation.id}</dd>
+                        </div>
+                        <div>
+                          <dt>Type</dt>
+                          <dd>{labelForKind(activeConversation.kind)}</dd>
+                        </div>
+                        <div>
+                          <dt>Messages</dt>
+                          <dd>{formatCount(activeConversation.messageCount)}</dd>
+                        </div>
+                        <div>
+                          <dt>Blank rows</dt>
+                          <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
+                        </div>
+                        <div>
+                          <dt>Files</dt>
+                          <dd>{formatCount(activeConversation.fileCount)}</dd>
+                        </div>
+                        <div>
+                          <dt>Archive size</dt>
+                          <dd>{formatBytes(activeConversation.totalBytes)}</dd>
+                        </div>
+                        <div>
+                          <dt>Last activity</dt>
+                          <dd>
+                            {activeConversation.lastActivityAt
+                              ? formatDateTime(activeConversation.lastActivityAt)
+                              : 'Unknown'}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {activeConversation.serverName ||
+                      activeConversation.participants.length ? (
+                        <div className="stack">
+                          {activeConversation.serverName ? (
+                            <div>
+                              <h3>Server</h3>
+                              <p title={activeConversation.serverName}>
+                                {formatDisplayText(activeConversation.serverName)}
+                              </p>
+                            </div>
+                          ) : null}
+
+                          {activeConversation.participants.length ? (
+                            <div>
+                              <h3>Participants</h3>
+                              <p title={activeConversation.participants.join(', ')}>
+                                {activeConversation.participants
+                                  .map((participant) => formatDisplayText(participant))
+                                  .join(', ')}
+                              </p>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  ) : null}
+
+                  {showFiles ? (
+                    <section className="summary-drawer">
+                      <div className="summary-drawer__header">
+                        <h3>Package files</h3>
+                        <span className="meter">
+                          {formatCount(activeConversation.fileCount)}
+                        </span>
+                      </div>
+                      {activeConversation.files.length ? (
+                        <div className="file-list">
+                          {activeConversation.files.map((path) => (
+                            <code key={path}>{path}</code>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="muted">
+                          No files are packaged with this chat.
+                        </p>
+                      )}
+                    </section>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          {activeConversation ? (
+            <>
               <section className="panel panel--fill">
                 <div className="panel__heading">
                   <div>
@@ -795,28 +905,6 @@ function App() {
                 )}
               </section>
 
-              <section className="panel">
-                <div className="panel__heading">
-                  <div>
-                    <p className="panel__label">Files</p>
-                    <h2>Package contents for this chat</h2>
-                  </div>
-                  <button
-                    className="button button--ghost button--small"
-                    type="button"
-                    onClick={() => setShowFiles((current) => !current)}
-                  >
-                    {showFiles ? 'Hide files' : 'Show files'}
-                  </button>
-                </div>
-                {showFiles ? (
-                  <div className="file-list">
-                    {activeConversation.files.map((path) => (
-                      <code key={path}>{path}</code>
-                    ))}
-                  </div>
-                ) : null}
-              </section>
             </>
           ) : (
             <section className="panel panel--empty">
