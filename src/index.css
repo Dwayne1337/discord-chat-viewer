@@ -11,8 +11,14 @@
   --accent: #8d2f17;
   --accent-strong: #742613;
   --accent-faint: rgba(141, 47, 23, 0.08);
-  --font-body: 'IBM Plex Sans', sans-serif;
-  --font-display: 'Newsreader', serif;
+  --font-body:
+    'IBM Plex Sans',
+    'Segoe UI Symbol',
+    'Apple Symbols',
+    'Noto Sans Symbols 2',
+    'Arial Unicode MS',
+    sans-serif;
+  --font-display: 'Newsreader', 'Apple Symbols', 'Noto Sans Symbols 2', serif;
   --font-mono: 'IBM Plex Mono', monospace;
 
   color: var(--text-body);

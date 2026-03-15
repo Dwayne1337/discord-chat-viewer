@@ -38,6 +38,9 @@ const SORT_MODE_OPTIONS: Array<{ value: SortMode; label: string }> = [
   { value: 'messages', label: 'Message count' },
   { value: 'name', label: 'Name' },
 ]
+const DISPLAY_GLYPH_FALLBACKS: Record<string, string> = {
+  '⸸': '†',
+}
 
 function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -524,7 +527,7 @@ function App() {
                     >
                       <div className="conversation-card__check">
                         <input
-                          aria-label={`Select ${conversation.displayName}`}
+                          aria-label={`Select ${formatDisplayText(conversation.displayName)}`}
                           checked={selected}
                           type="checkbox"
                           onChange={() => toggleConversation(conversation.id)}
@@ -536,7 +539,9 @@ function App() {
                         onClick={() => setActiveConversationId(conversation.id)}
                       >
                         <div className="conversation-card__title">
-                          <strong>{conversation.displayName}</strong>
+                          <strong title={conversation.displayName}>
+                            {formatDisplayText(conversation.displayName)}
+                          </strong>
                           <span>{labelForKind(conversation.kind)}</span>
                         </div>
                         <p className="conversation-card__meta">
@@ -635,7 +640,9 @@ function App() {
                 <div className="panel__heading">
                   <div>
                     <p className="panel__label">Active chat</p>
-                    <h2>{activeConversation.displayName}</h2>
+                    <h2 title={activeConversation.displayName}>
+                      {formatDisplayText(activeConversation.displayName)}
+                    </h2>
                   </div>
                   <div className="panel__actions">
                     <span className="meter">
@@ -695,14 +702,20 @@ function App() {
                         {activeConversation.serverName ? (
                           <div>
                             <h3>Server</h3>
-                            <p>{activeConversation.serverName}</p>
+                            <p title={activeConversation.serverName}>
+                              {formatDisplayText(activeConversation.serverName)}
+                            </p>
                           </div>
                         ) : null}
 
                         {activeConversation.participants.length ? (
                           <div>
                             <h3>Participants</h3>
-                            <p>{activeConversation.participants.join(', ')}</p>
+                            <p title={activeConversation.participants.join(', ')}>
+                              {activeConversation.participants
+                                .map((participant) => formatDisplayText(participant))
+                                .join(', ')}
+                            </p>
                           </div>
                         ) : null}
                       </div>
@@ -745,7 +758,9 @@ function App() {
                         key={`${entry.id}-${entry.timestamp ?? 'no-time'}`}
                       >
                         <header>
-                          <strong>{entry.author}</strong>
+                          <strong title={entry.author}>
+                            {formatDisplayText(entry.author)}
+                          </strong>
                           <span>
                             {entry.timestamp
                               ? formatDateTime(entry.timestamp)
@@ -931,6 +946,16 @@ function isInactiveConversation(
   const lastActivityMs = conversation.lastActivityMs
 
   return lastActivityMs !== undefined && lastActivityMs < cutoffMs
+}
+
+function formatDisplayText(value: string) {
+  let formatted = ''
+
+  for (const character of value) {
+    formatted += DISPLAY_GLYPH_FALLBACKS[character] ?? character
+  }
+
+  return formatted
 }
 
 function formatCount(value: number) {
