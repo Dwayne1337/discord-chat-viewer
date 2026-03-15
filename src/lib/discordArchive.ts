@@ -12,6 +12,11 @@ import {
 export type ConversationKind = 'direct' | 'group' | 'server' | 'unknown'
 export type ExportMode = 'selected-only' | 'exclude-selected'
 
+export interface ArchiveExportOptions {
+  mode: ExportMode
+  stripBlankRows?: boolean
+}
+
 export interface ArchiveProgress {
   phase: string
   current: number
@@ -28,6 +33,20 @@ export interface MessageSnippet {
   timestampMs?: number
 }
 
+export interface TranscriptEntry {
+  id: string
+  author: string
+  content: string
+  attachmentCount: number
+  timestamp?: string
+  timestampMs?: number
+  isBlank: boolean
+}
+
+export interface TranscriptLoadOptions {
+  onProgress?: (loaded: number) => void
+}
+
 export interface ConversationSummary {
   id: string
   folderPath: string
@@ -37,6 +56,7 @@ export interface ConversationSummary {
   serverName?: string
   participants: string[]
   messageCount: number
+  blankMessageCount: number
   fileCount: number
   totalBytes: number
   files: string[]
@@ -51,6 +71,7 @@ export interface DiscordArchive {
   sourceFile: File
   importedAt: string
   conversations: ConversationSummary[]
+  totalBlankMessageCount: number
   totalEntries: number
   totalFiles: number
   totalBytes: number
@@ -159,6 +180,7 @@ const SERVER_KEYS = [
 
 const ID_KEYS = ['id', 'ID']
 const PREVIEW_LIMIT = 4
+const TRANSCRIPT_SEARCH_TEXT_LIMIT = 30_000
 
 export async function importDiscordArchive(
   file: File,
@@ -248,10 +270,16 @@ export async function importDiscordArchive(
       return left.displayName.localeCompare(right.displayName)
     })
 
+    const totalBlankMessageCount = conversations.reduce(
+      (sum, conversation) => sum + conversation.blankMessageCount,
+      0,
+    )
+
     return {
       sourceFile: file,
       importedAt: new Date().toISOString(),
       conversations,
+      totalBlankMessageCount,
       totalEntries: entries.length,
       totalFiles: relevantEntries.length,
       totalBytes,
@@ -268,13 +296,13 @@ export async function importDiscordArchive(
 export async function exportDiscordArchive(
   archive: DiscordArchive,
   selectedConversationIds: Set<string>,
-  mode: ExportMode,
+  options: ArchiveExportOptions,
   onProgress?: (progress: ArchiveProgress) => void,
 ): Promise<Blob> {
   const keptConversationIds = getKeptConversationIds(
     archive.conversations,
     selectedConversationIds,
-    mode,
+    options.mode,
   )
   const reader = new ZipReader(new BlobReader(archive.sourceFile))
   const writer = new ZipWriter(new BlobWriter('application/zip'))
@@ -311,12 +339,24 @@ export async function exportDiscordArchive(
           getWriteOptions(entry),
         )
       } else {
-        const blob = await entry.getData(new BlobWriter())
-        await writer.add(
-          normalizedPath,
-          new BlobReader(blob),
-          getWriteOptions(entry),
-        )
+        const rewrittenEntry = options.stripBlankRows
+          ? await rewriteConversationTranscriptEntry(entry, normalizedPath)
+          : undefined
+
+        if (rewrittenEntry) {
+          await writer.add(
+            normalizedPath,
+            new TextReader(rewrittenEntry),
+            getWriteOptions(entry),
+          )
+        } else {
+          const blob = await entry.getData(new BlobWriter())
+          await writer.add(
+            normalizedPath,
+            new BlobReader(blob),
+            getWriteOptions(entry),
+          )
+        }
       }
 
       completed += 1
@@ -334,15 +374,121 @@ export async function exportDiscordArchive(
   }
 }
 
+export async function loadConversationTranscript(
+  sourceFile: File,
+  conversationId: string,
+  options?: TranscriptLoadOptions,
+): Promise<TranscriptEntry[]> {
+  const reader = new ZipReader(new BlobReader(sourceFile))
+  let lastReportedCount = 0
+
+  try {
+    const entries = (await reader.getEntries())
+      .filter(isFileEntry)
+      .filter((entry) => !isIgnoredEntry(entry.filename))
+      .filter((entry) => getConversationId(entry.filename) === conversationId)
+      .sort((left, right) =>
+        normalizePath(left.filename).localeCompare(normalizePath(right.filename)),
+      )
+
+    const collected: Array<TranscriptEntry & { order: number }> = []
+    let order = 0
+
+    for (const entry of entries) {
+      if (
+        !entry.filename.toLowerCase().endsWith('.json') ||
+        isMessagesIndexPath(entry.filename)
+      ) {
+        continue
+      }
+
+      const json = await readJsonEntry(entry)
+
+      if (json === undefined) {
+        continue
+      }
+
+      const transcriptMessages = extractTranscriptMessages(json)
+
+      if (!transcriptMessages) {
+        continue
+      }
+
+      for (let index = 0; index < transcriptMessages.length; index += 1) {
+        const record = asRecord(transcriptMessages[index])
+
+        if (!record) {
+          continue
+        }
+
+        const transcriptEntry = createTranscriptEntry(record, index)
+
+        if (!transcriptEntry) {
+          continue
+        }
+
+        order += 1
+        collected.push({ ...transcriptEntry, order })
+
+        if (collected.length - lastReportedCount >= 500) {
+          lastReportedCount = collected.length
+          options?.onProgress?.(collected.length)
+          await yieldToBrowser()
+        }
+      }
+    }
+
+    if (collected.length !== lastReportedCount) {
+      options?.onProgress?.(collected.length)
+    }
+
+    return collected
+      .sort((left, right) => {
+        if (
+          left.timestampMs !== undefined &&
+          right.timestampMs !== undefined &&
+          left.timestampMs !== right.timestampMs
+        ) {
+          return left.timestampMs - right.timestampMs
+        }
+
+        if (left.timestampMs !== undefined && right.timestampMs === undefined) {
+          return -1
+        }
+
+        if (left.timestampMs === undefined && right.timestampMs !== undefined) {
+          return 1
+        }
+
+        return left.order - right.order
+      })
+      .map((entry) => {
+        const { order, ...transcriptEntry } = entry
+        void order
+        return transcriptEntry
+      })
+  } finally {
+    await reader.close()
+  }
+}
+
 export function buildExportFilename(
   sourceFileName: string,
-  mode: ExportMode,
+  options: ArchiveExportOptions,
 ): string {
   const stripped = sourceFileName.replace(/\.zip$/i, '')
   const suffix =
-    mode === 'selected-only' ? 'selected-chats' : 'without-selected-chats'
+    options.mode === 'selected-only'
+      ? 'selected-chats'
+      : 'without-selected-chats'
+  const refinement = options.stripBlankRows ? '-refined' : ''
 
-  return `${stripped}-${suffix}.zip`
+  return `${stripped}-${suffix}${refinement}.zip`
+}
+
+export function buildFilteredExportFilename(sourceFileName: string): string {
+  const stripped = sourceFileName.replace(/\.zip$/i, '')
+  return `${stripped}-filtered-chats.zip`
 }
 
 function buildIndexPayload(
@@ -411,9 +557,11 @@ async function summarizeConversation(
   const metadataRecords: JsonRecord[] = []
   let channelRecord: JsonRecord | undefined
   let messageCount = 0
+  let blankMessageCount = 0
   let firstActivityMs: number | undefined
   let lastActivityMs: number | undefined
   let latestSnippets: MessageSnippet[] = []
+  let transcriptSearchText = ''
 
   for (const entry of entries) {
     if (!entry.filename.toLowerCase().endsWith('.json')) {
@@ -443,6 +591,12 @@ async function summarizeConversation(
 
     const transcriptSummary = summarizeTranscriptMessages(transcriptMessages)
     messageCount += transcriptSummary.count
+    blankMessageCount += transcriptSummary.blankMessageCount
+    transcriptSearchText = appendSearchText(
+      transcriptSearchText,
+      transcriptSummary.searchText,
+      TRANSCRIPT_SEARCH_TEXT_LIMIT,
+    )
 
     if (
       transcriptSummary.firstActivityMs !== undefined &&
@@ -482,6 +636,7 @@ async function summarizeConversation(
     serverName: metadata.serverName,
     participants: metadata.participants,
     messageCount,
+    blankMessageCount,
     fileCount: entries.length,
     totalBytes,
     files,
@@ -492,23 +647,25 @@ async function summarizeConversation(
       lastActivityMs !== undefined ? new Date(lastActivityMs).toISOString() : undefined,
     lastActivityMs,
     searchText: [
-      metadata.displayName,
-      metadata.shortName,
-      metadata.serverName,
-      metadata.participants.join(' '),
-      id,
+      normalizeSearchText(metadata.displayName),
+      normalizeSearchText(metadata.shortName),
+      normalizeSearchText(metadata.serverName),
+      normalizeSearchText(metadata.participants.join(' ')),
+      normalizeSearchText(id),
+      transcriptSearchText,
     ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase(),
+      .filter((value): value is string => Boolean(value))
+      .join(' '),
   }
 }
 
 function summarizeTranscriptMessages(messages: unknown[]) {
   let count = 0
+  let blankMessageCount = 0
   let firstActivityMs: number | undefined
   let lastActivityMs: number | undefined
   let latestSnippets: MessageSnippet[] = []
+  let searchText = ''
 
   for (let index = 0; index < messages.length; index += 1) {
     const candidate = asRecord(messages[index])
@@ -518,6 +675,21 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     }
 
     count += 1
+
+    const messageContent = normalizeSearchText(
+      firstString(candidate, MESSAGE_CONTENT_KEYS),
+    )
+
+    searchText = appendSearchText(
+      searchText,
+      messageContent,
+      TRANSCRIPT_SEARCH_TEXT_LIMIT,
+    )
+
+    if (isBlankMessageRow(candidate)) {
+      blankMessageCount += 1
+      continue
+    }
 
     const snippet = createSnippet(candidate, index)
     if (!snippet) {
@@ -541,18 +713,79 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     latestSnippets = mergeLatestSnippets(latestSnippets, [snippet])
   }
 
-  return { count, firstActivityMs, lastActivityMs, latestSnippets }
+  return {
+    count,
+    blankMessageCount,
+    firstActivityMs,
+    lastActivityMs,
+    latestSnippets,
+    searchText,
+  }
+}
+
+function appendSearchText(
+  existing: string,
+  value: string | undefined,
+  limit: number,
+): string {
+  if (!value || existing.length >= limit) {
+    return existing
+  }
+
+  const separatorLength = existing ? 1 : 0
+  const available = limit - existing.length - separatorLength
+
+  if (available <= 0) {
+    return existing
+  }
+
+  const nextChunk = value.slice(0, available)
+
+  if (!nextChunk) {
+    return existing
+  }
+
+  return existing ? `${existing} ${nextChunk}` : nextChunk
+}
+
+function normalizeSearchText(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined
+  }
+
+  const condensed = value.replace(/\s+/g, ' ').trim().toLowerCase()
+
+  return condensed || undefined
 }
 
 function createSnippet(record: JsonRecord, index: number): MessageSnippet | undefined {
-  const attachmentCount = getAttachmentCount(record)
-  const content =
-    summarizeText(firstString(record, MESSAGE_CONTENT_KEYS)) ||
-    (attachmentCount > 0
-      ? `${attachmentCount} attachment${attachmentCount === 1 ? '' : 's'}`
-      : '')
+  const transcriptEntry = createTranscriptEntry(record, index)
 
-  if (!content) {
+  if (!transcriptEntry || transcriptEntry.isBlank) {
+    return undefined
+  }
+
+  return {
+    id: transcriptEntry.id,
+    author: transcriptEntry.author,
+    content: summarizeText(transcriptEntry.content) ?? transcriptEntry.content,
+    attachmentCount: transcriptEntry.attachmentCount,
+    timestamp: transcriptEntry.timestamp,
+    timestampMs: transcriptEntry.timestampMs,
+  }
+}
+
+function createTranscriptEntry(
+  record: JsonRecord,
+  index: number,
+): TranscriptEntry | undefined {
+  const attachmentCount = getAttachmentCount(record)
+  const normalizedContent = normalizeMessageContent(
+    firstString(record, MESSAGE_CONTENT_KEYS),
+  )
+  const isBlank = !normalizedContent && attachmentCount === 0
+
+  if (!normalizedContent && attachmentCount === 0 && !hasAnyMessageSignals(record)) {
     return undefined
   }
 
@@ -562,11 +795,16 @@ function createSnippet(record: JsonRecord, index: number): MessageSnippet | unde
 
   return {
     id: String(firstDefined(record, ['id', 'ID']) ?? index),
-    author: extractAuthor(record),
-    content,
+    author: extractAuthor(record, isBlank ? 'Blank row' : 'You'),
+    content:
+      normalizedContent ||
+      (attachmentCount > 0
+        ? `${attachmentCount} attachment${attachmentCount === 1 ? '' : 's'}`
+        : 'Blank transcript row'),
     attachmentCount,
     timestamp: timestampMs !== undefined ? new Date(timestampMs).toISOString() : undefined,
     timestampMs,
+    isBlank,
   }
 }
 
@@ -589,7 +827,7 @@ function getAttachmentCount(record: JsonRecord): number {
   return 0
 }
 
-function extractAuthor(record: JsonRecord): string {
+function extractAuthor(record: JsonRecord, fallback = 'You'): string {
   const direct = firstDefined(record, MESSAGE_AUTHOR_KEYS)
 
   if (typeof direct === 'string' && direct.trim()) {
@@ -606,7 +844,7 @@ function extractAuthor(record: JsonRecord): string {
     }
   }
 
-  return 'You'
+  return fallback
 }
 
 function extractConversationMetadata(
@@ -771,7 +1009,7 @@ function resolveConversationKind(
 
 function extractTranscriptMessages(json: unknown): unknown[] | undefined {
   if (Array.isArray(json)) {
-    if (json.length === 0 || json.some((item) => asRecord(item))) {
+    if (json.length === 0 || looksLikeTranscriptArray(json)) {
       return json
     }
 
@@ -789,7 +1027,7 @@ function extractTranscriptMessages(json: unknown): unknown[] | undefined {
 
     if (
       Array.isArray(value) &&
-      (value.length === 0 || value.some((item) => asRecord(item)))
+      (value.length === 0 || looksLikeTranscriptArray(value))
     ) {
       return value
     }
@@ -840,6 +1078,128 @@ function getWriteOptions(entry: FileEntry) {
     lastAccessDate: entry.lastAccessDate,
     lastModDate: entry.lastModDate,
   }
+}
+
+async function rewriteConversationTranscriptEntry(
+  entry: FileEntry,
+  normalizedPath: string,
+): Promise<string | undefined> {
+  if (
+    !normalizedPath.toLowerCase().endsWith('.json') ||
+    !getConversationId(normalizedPath) ||
+    isMessagesIndexPath(normalizedPath)
+  ) {
+    return undefined
+  }
+
+  const json = await readJsonEntry(entry)
+
+  if (json === undefined) {
+    return undefined
+  }
+
+  const rewritten = stripBlankRowsFromJson(json)
+
+  if (rewritten.removed === 0) {
+    return undefined
+  }
+
+  return JSON.stringify(rewritten.value, null, 2)
+}
+
+function stripBlankRowsFromJson(json: unknown): { value: unknown; removed: number } {
+  if (Array.isArray(json)) {
+    return stripBlankRowsFromTranscriptArray(json)
+  }
+
+  const record = asRecord(json)
+
+  if (!record) {
+    return { value: json, removed: 0 }
+  }
+
+  for (const key of TRANSCRIPT_ARRAY_KEYS) {
+    const value = record[key]
+
+    if (!Array.isArray(value)) {
+      continue
+    }
+
+    const rewritten = stripBlankRowsFromTranscriptArray(value)
+
+    if (rewritten.removed === 0) {
+      continue
+    }
+
+    return {
+      value: {
+        ...record,
+        [key]: rewritten.value,
+      },
+      removed: rewritten.removed,
+    }
+  }
+
+  return { value: json, removed: 0 }
+}
+
+function stripBlankRowsFromTranscriptArray(
+  messages: unknown[],
+): { value: unknown[]; removed: number } {
+  if (!looksLikeTranscriptArray(messages)) {
+    return { value: messages, removed: 0 }
+  }
+
+  let removed = 0
+
+  const value = messages.filter((item) => {
+    const record = asRecord(item)
+
+    if (!record || !isLikelyMessageRecord(record)) {
+      return true
+    }
+
+    if (!isBlankMessageRow(record)) {
+      return true
+    }
+
+    removed += 1
+    return false
+  })
+
+  return { value, removed }
+}
+
+function looksLikeTranscriptArray(items: unknown[]): boolean {
+  return items.some((item) => {
+    const record = asRecord(item)
+    return record ? isLikelyMessageRecord(record) : false
+  })
+}
+
+function isLikelyMessageRecord(record: JsonRecord): boolean {
+  return [
+    ...ID_KEYS,
+    ...MESSAGE_CONTENT_KEYS,
+    ...MESSAGE_AUTHOR_KEYS,
+    ...MESSAGE_TIMESTAMP_KEYS,
+    ...MESSAGE_ATTACHMENT_KEYS,
+  ].some((key) => key in record)
+}
+
+function hasAnyMessageSignals(record: JsonRecord): boolean {
+  return (
+    firstDefined(record, ID_KEYS) !== undefined ||
+    firstDefined(record, MESSAGE_TIMESTAMP_KEYS) !== undefined ||
+    firstDefined(record, MESSAGE_AUTHOR_KEYS) !== undefined ||
+    firstDefined(record, MESSAGE_CONTENT_KEYS) !== undefined ||
+    firstDefined(record, MESSAGE_ATTACHMENT_KEYS) !== undefined
+  )
+}
+
+function isBlankMessageRow(record: JsonRecord): boolean {
+  return !summarizeText(firstString(record, MESSAGE_CONTENT_KEYS)) &&
+    getAttachmentCount(record) === 0
 }
 
 async function readJsonEntry(entry: FileEntry): Promise<unknown | undefined> {
@@ -939,6 +1299,29 @@ function summarizeText(value: string | undefined): string | undefined {
   }
 
   return condensed.length > 160 ? `${condensed.slice(0, 157)}...` : condensed
+}
+
+function normalizeMessageContent(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined
+  }
+
+  const normalized = value.replace(/\r\n/g, '\n').trim()
+
+  return normalized || undefined
+}
+
+async function yieldToBrowser() {
+  if (typeof requestAnimationFrame === 'function') {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve())
+    })
+    return
+  }
+
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0)
+  })
 }
 
 function toEpochMilliseconds(value: unknown): number | undefined {

@@ -1,18 +1,43 @@
-import { startTransition, useDeferredValue, useEffect, useRef, useState } from 'react'
+import {
+  startTransition,
+  type KeyboardEvent,
+  type UIEvent,
+  useDeferredValue,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import './App.css'
 import {
-  buildExportFilename,
+  buildFilteredExportFilename,
   exportDiscordArchive,
   importDiscordArchive,
+  loadConversationTranscript,
   type ArchiveProgress,
   type ConversationSummary,
   type DiscordArchive,
-  type ExportMode,
+  type TranscriptEntry,
 } from './lib/discordArchive'
 
 type FilterMode = 'all' | 'direct' | 'group' | 'server'
 type SortMode = 'recent' | 'messages' | 'name'
 const EMPTY_CONVERSATIONS: ConversationSummary[] = []
+const EMPTY_TRANSCRIPT: TranscriptEntry[] = []
+const TWO_YEARS_MS = 1000 * 60 * 60 * 24 * 365 * 2
+const TRANSCRIPT_INITIAL_RENDER_COUNT = 250
+const TRANSCRIPT_RENDER_BATCH_COUNT = 250
+const TRANSCRIPT_SCROLL_THRESHOLD_PX = 320
+const FILTER_MODE_OPTIONS: Array<{ value: FilterMode; label: string }> = [
+  { value: 'all', label: 'All chats' },
+  { value: 'direct', label: 'Direct messages' },
+  { value: 'group', label: 'Group chats' },
+  { value: 'server', label: 'Server channels' },
+]
+const SORT_MODE_OPTIONS: Array<{ value: SortMode; label: string }> = [
+  { value: 'recent', label: 'Recent activity' },
+  { value: 'messages', label: 'Message count' },
+  { value: 'name', label: 'Name' },
+]
 
 function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -26,17 +51,39 @@ function App() {
   const [query, setQuery] = useState('')
   const [filterMode, setFilterMode] = useState<FilterMode>('all')
   const [sortMode, setSortMode] = useState<SortMode>('recent')
-  const [dragging, setDragging] = useState(false)
+  const [showInactiveOnly, setShowInactiveOnly] = useState(false)
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
   const [progress, setProgress] = useState<ArchiveProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [showUserInfo, setShowUserInfo] = useState(false)
+  const [showFiles, setShowFiles] = useState(false)
+  const [transcriptsByConversationId, setTranscriptsByConversationId] = useState<
+    Record<string, TranscriptEntry[]>
+  >({})
+  const [transcriptError, setTranscriptError] = useState<string | null>(null)
+  const [loadingTranscriptConversationId, setLoadingTranscriptConversationId] =
+    useState<string | null>(null)
+  const [loadingTranscriptRowCount, setLoadingTranscriptRowCount] = useState(0)
+  const [visibleTranscriptCount, setVisibleTranscriptCount] = useState(
+    TRANSCRIPT_INITIAL_RENDER_COUNT,
+  )
 
   const deferredQuery = useDeferredValue(query.trim().toLowerCase())
   const conversations = archive?.conversations ?? EMPTY_CONVERSATIONS
+  const inactiveCutoffMs = Date.now() - TWO_YEARS_MS
+  const inactiveConversationCount = conversations.reduce(
+    (sum, conversation) =>
+      sum + (isInactiveConversation(conversation, inactiveCutoffMs) ? 1 : 0),
+    0,
+  )
 
   const filteredConversations = conversations
     .filter((conversation) => {
       if (filterMode !== 'all' && conversation.kind !== filterMode) {
+        return false
+      }
+
+      if (showInactiveOnly && !isInactiveConversation(conversation, inactiveCutoffMs)) {
         return false
       }
 
@@ -71,9 +118,29 @@ function App() {
     null
 
   const selectedCount = selectedConversationIds.size
-  const selectedMessages = sumMessages(conversations, selectedConversationIds)
+  const filteredConversationIds = new Set(
+    filteredConversations.map((conversation) => conversation.id),
+  )
+  const filteredMessages = filteredConversations.reduce(
+    (sum, conversation) => sum + conversation.messageCount,
+    0,
+  )
+  const filteredBlankRows = filteredConversations.reduce(
+    (sum, conversation) => sum + conversation.blankMessageCount,
+    0,
+  )
   const totalMessages = conversations.reduce(
     (sum, conversation) => sum + conversation.messageCount,
+    0,
+  )
+  const totalBlankRows = archive?.totalBlankMessageCount ?? 0
+  const activeTranscript = activeConversation
+    ? transcriptsByConversationId[activeConversation.id]
+    : undefined
+  const visibleTranscript =
+    activeTranscript?.slice(0, visibleTranscriptCount) ?? EMPTY_TRANSCRIPT
+  const hiddenTranscriptCount = Math.max(
+    (activeTranscript?.length ?? 0) - visibleTranscript.length,
     0,
   )
 
@@ -91,6 +158,90 @@ function App() {
     }
   }, [activeConversationId, conversations, filteredConversations])
 
+  useEffect(() => {
+    setShowUserInfo(false)
+    setShowFiles(false)
+    setVisibleTranscriptCount(TRANSCRIPT_INITIAL_RENDER_COUNT)
+    setLoadingTranscriptRowCount(0)
+  }, [activeConversationId])
+
+  useEffect(() => {
+    if (!archive || !activeConversation) {
+      setTranscriptError(null)
+      setLoadingTranscriptConversationId(null)
+      setLoadingTranscriptRowCount(0)
+      return
+    }
+
+    if (activeTranscript) {
+      setTranscriptError(null)
+      setLoadingTranscriptRowCount(0)
+      return
+    }
+
+    let cancelled = false
+    const conversationId = activeConversation.id
+
+    setTranscriptError(null)
+    setLoadingTranscriptConversationId(conversationId)
+    setLoadingTranscriptRowCount(0)
+
+    void loadConversationTranscript(archive.sourceFile, conversationId, {
+      onProgress: (loaded) => {
+        if (cancelled) {
+          return
+        }
+
+        setLoadingTranscriptRowCount((current) =>
+          loaded > current ? loaded : current,
+        )
+      },
+    })
+      .then((entries) => {
+        if (cancelled) {
+          return
+        }
+
+        startTransition(() => {
+          setTranscriptsByConversationId((current) => {
+            if (current[conversationId]) {
+              return current
+            }
+
+            return {
+              ...current,
+              [conversationId]: entries,
+            }
+          })
+        })
+      })
+      .catch((caught) => {
+        if (cancelled) {
+          return
+        }
+
+        setTranscriptError(
+          caught instanceof Error
+            ? caught.message
+            : 'The full transcript could not be loaded.',
+        )
+      })
+      .finally(() => {
+        if (cancelled) {
+          return
+        }
+
+        setLoadingTranscriptConversationId((current) =>
+          current === conversationId ? null : current,
+        )
+        setLoadingTranscriptRowCount(0)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeConversation, activeTranscript, archive])
+
   async function handleFileImport(file: File) {
     if (!file.name.toLowerCase().endsWith('.zip')) {
       setError('Pick a Discord export zip file.')
@@ -107,11 +258,17 @@ function App() {
       startTransition(() => {
         setArchive(parsedArchive)
         setSelectedConversationIds(new Set())
+        setTranscriptsByConversationId({})
         setQuery('')
         setFilterMode('all')
         setSortMode('recent')
+        setShowInactiveOnly(false)
         setActiveConversationId(parsedArchive.conversations[0]?.id ?? null)
       })
+      setShowUserInfo(false)
+      setShowFiles(false)
+      setTranscriptError(null)
+      setLoadingTranscriptConversationId(null)
     } catch (caught) {
       const message =
         caught instanceof Error ? caught.message : 'The archive could not be read.'
@@ -122,19 +279,12 @@ function App() {
     }
   }
 
-  async function handleExport(mode: ExportMode) {
-    if (!archive) {
+  async function handleFilteredExport() {
+    if (!archive || filteredConversations.length === 0) {
       return
     }
 
-    const requiresSelection =
-      mode === 'selected-only'
-        ? selectedConversationIds.size === 0
-        : selectedConversationIds.size >= archive.conversations.length
-
-    if (requiresSelection) {
-      return
-    }
+    const exportOptions = { mode: 'selected-only' as const }
 
     setBusyMessage('Building filtered package.zip')
     setError(null)
@@ -142,12 +292,15 @@ function App() {
     try {
       const blob = await exportDiscordArchive(
         archive,
-        selectedConversationIds,
-        mode,
+        filteredConversationIds,
+        exportOptions,
         setProgress,
       )
 
-      downloadBlob(blob, buildExportFilename(archive.sourceFile.name, mode))
+      downloadBlob(
+        blob,
+        buildFilteredExportFilename(archive.sourceFile.name),
+      )
     } catch (caught) {
       const message =
         caught instanceof Error ? caught.message : 'The export failed to finish.'
@@ -188,6 +341,30 @@ function App() {
     })
   }
 
+  function revealMoreTranscriptRows() {
+    if (!activeTranscript || visibleTranscriptCount >= activeTranscript.length) {
+      return
+    }
+
+    startTransition(() => {
+      setVisibleTranscriptCount((current) =>
+        Math.min(current + TRANSCRIPT_RENDER_BATCH_COUNT, activeTranscript.length),
+      )
+    })
+  }
+
+  function handleTranscriptScroll(event: UIEvent<HTMLDivElement>) {
+    if (!hiddenTranscriptCount) {
+      return
+    }
+
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+
+    if (scrollHeight - scrollTop - clientHeight <= TRANSCRIPT_SCROLL_THRESHOLD_PX) {
+      revealMoreTranscriptRows()
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -207,14 +384,14 @@ function App() {
           >
             Import package.zip
           </button>
-          <a
+          <button
             className="button button--ghost"
-            href="https://support.discord.com/hc/en-us/articles/360004957991-Your-Discord-Data-Package"
-            target="_blank"
-            rel="noreferrer"
+            type="button"
+            onClick={() => void handleFilteredExport()}
+            disabled={!archive || filteredConversations.length === 0 || Boolean(busyMessage)}
           >
-            Discord package reference
-          </a>
+            Export filtered package.zip
+          </button>
         </div>
       </header>
 
@@ -236,68 +413,11 @@ function App() {
 
       <div className="workspace">
         <aside className="sidebar">
-          <section
-            className={`panel dropzone ${dragging ? 'is-dragging' : ''}`}
-            onDragEnter={(event) => {
-              event.preventDefault()
-              setDragging(true)
-            }}
-            onDragOver={(event) => {
-              event.preventDefault()
-              setDragging(true)
-            }}
-            onDragLeave={(event) => {
-              event.preventDefault()
-
-              if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                return
-              }
-
-              setDragging(false)
-            }}
-            onDrop={(event) => {
-              event.preventDefault()
-              setDragging(false)
-              const file = event.dataTransfer.files[0]
-
-              if (file) {
-                void handleFileImport(file)
-              }
-            }}
-          >
-            <p className="panel__label">Import</p>
-            <h2>Load a Discord export</h2>
-            <p className="muted">
-              Drag in the zip or use the import button. Processing happens locally
-              in your browser.
-            </p>
-            {archive ? (
-              <dl className="compact-grid">
-                <div>
-                  <dt>File</dt>
-                  <dd>{archive.sourceFile.name}</dd>
-                </div>
-                <div>
-                  <dt>Imported</dt>
-                  <dd>{formatDateTime(archive.importedAt)}</dd>
-                </div>
-                <div>
-                  <dt>Chats</dt>
-                  <dd>{formatCount(archive.conversations.length)}</dd>
-                </div>
-                <div>
-                  <dt>Files</dt>
-                  <dd>{formatCount(archive.totalFiles)}</dd>
-                </div>
-              </dl>
-            ) : null}
-          </section>
-
-          <section className="panel">
-            <div className="panel__heading">
+          <div className="sidebar__controls">
+            <div className="sidebar__heading">
               <div>
-                <p className="panel__label">Selection</p>
-                <h2>Build your working set</h2>
+                <p className="panel__label">Filters</p>
+                <h2>Narrow the chat list</h2>
               </div>
               <span className="meter">
                 {selectedCount} selected
@@ -305,80 +425,86 @@ function App() {
             </div>
 
             <div className="field">
-              <label htmlFor="conversation-search">Search chats</label>
+              <label htmlFor="conversation-search">Search chats and messages</label>
               <input
                 id="conversation-search"
                 type="search"
-                placeholder="Name, participant, server, id"
+                placeholder="Name, participant, server, id, message text"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 disabled={!archive}
               />
             </div>
 
-            <div className="toolbar-row">
-              <div className="field">
-                <label htmlFor="kind-filter">Type</label>
-                <select
-                  id="kind-filter"
-                  value={filterMode}
-                  onChange={(event) =>
-                    setFilterMode(event.target.value as FilterMode)
-                  }
-                  disabled={!archive}
-                >
-                  <option value="all">All chats</option>
-                  <option value="direct">Direct messages</option>
-                  <option value="group">Group chats</option>
-                  <option value="server">Server channels</option>
-                </select>
-              </div>
+            <div className="filter-grid">
+              <FilterDropdown
+                disabled={!archive}
+                label="Type"
+                options={FILTER_MODE_OPTIONS}
+                value={filterMode}
+                onChange={setFilterMode}
+              />
 
-              <div className="field">
-                <label htmlFor="sort-mode">Sort</label>
-                <select
-                  id="sort-mode"
-                  value={sortMode}
-                  onChange={(event) => setSortMode(event.target.value as SortMode)}
-                  disabled={!archive}
-                >
-                  <option value="recent">Recent activity</option>
-                  <option value="messages">Message count</option>
-                  <option value="name">Name</option>
-                </select>
-              </div>
+              <FilterDropdown
+                disabled={!archive}
+                label="Sort"
+                options={SORT_MODE_OPTIONS}
+                value={sortMode}
+                onChange={setSortMode}
+              />
             </div>
 
-            <div className="button-row">
+            <div className="filter-strip">
               <button
-                className="button button--ghost"
+                className={`button button--chip ${showInactiveOnly ? 'is-active' : ''}`}
                 type="button"
-                onClick={() => setVisibleSelection(true)}
-                disabled={!filteredConversations.length}
+                onClick={() => setShowInactiveOnly((current) => !current)}
+                disabled={!archive}
               >
-                Select visible
-              </button>
-              <button
-                className="button button--ghost"
-                type="button"
-                onClick={() => setVisibleSelection(false)}
-                disabled={!selectedCount}
-              >
-                Clear visible
-              </button>
-              <button
-                className="button button--ghost"
-                type="button"
-                onClick={() => setSelectedConversationIds(new Set())}
-                disabled={!selectedCount}
-              >
-                Clear all
+                {showInactiveOnly ? 'Inactive 2y+ on' : 'Inactive 2y+'}
               </button>
             </div>
-          </section>
 
-          <section className="panel panel--fill">
-            <div className="panel__heading">
+            {archive ? (
+              <p className="toolbar-note">
+                {formatCount(inactiveConversationCount)} chats have no exported
+                activity from your side in the last two years.
+              </p>
+            ) : null}
+
+            <div className="action-strip">
+              <span className="action-strip__label">Selection</span>
+              <div className="action-strip__buttons">
+                <button
+                  className="button button--chip button--small"
+                  type="button"
+                  onClick={() => setVisibleSelection(true)}
+                  disabled={!filteredConversations.length}
+                >
+                  Select shown
+                </button>
+                <button
+                  className="button button--chip button--small"
+                  type="button"
+                  onClick={() => setVisibleSelection(false)}
+                  disabled={!selectedCount}
+                >
+                  Clear shown
+                </button>
+                <button
+                  className="button button--chip button--small"
+                  type="button"
+                  onClick={() => setSelectedConversationIds(new Set())}
+                  disabled={!selectedCount}
+                >
+                  Clear all
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="sidebar__list">
+            <div className="sidebar__heading sidebar__heading--tight">
               <div>
                 <p className="panel__label">Chats</p>
                 <h2>{archive ? formatCount(filteredConversations.length) : '0'} shown</h2>
@@ -434,7 +560,7 @@ function App() {
                 <p>No archive loaded yet.</p>
               </div>
             )}
-          </section>
+          </div>
         </aside>
 
         <main className="main-panel">
@@ -442,12 +568,12 @@ function App() {
             <div className="panel__heading">
               <div>
                 <p className="panel__label">Export</p>
-                <h2>Write back a filtered package</h2>
+                <h2>Current export scope</h2>
               </div>
             </div>
             <p className="muted">
-              Checked chats become your working selection. Keep only those with the
-              first button, or strip those out with the second.
+              The topbar export button writes the chats that are still visible after
+              your current search and filters.
             </p>
 
             <div className="stats-row">
@@ -460,37 +586,30 @@ function App() {
                 <strong>{formatCount(totalMessages)}</strong>
               </div>
               <div className="stat">
-                <span>Selected chats</span>
-                <strong>{formatCount(selectedCount)}</strong>
+                <span>Visible chats</span>
+                <strong>{formatCount(filteredConversations.length)}</strong>
               </div>
               <div className="stat">
-                <span>Selected messages</span>
-                <strong>{formatCount(selectedMessages)}</strong>
+                <span>Visible messages</span>
+                <strong>{formatCount(filteredMessages)}</strong>
+              </div>
+              <div className="stat">
+                <span>Blank rows</span>
+                <strong>{formatCount(totalBlankRows)}</strong>
+              </div>
+              <div className="stat">
+                <span>Visible blank rows</span>
+                <strong>{formatCount(filteredBlankRows)}</strong>
               </div>
             </div>
 
-            <div className="button-row">
-              <button
-                className="button button--primary"
-                type="button"
-                onClick={() => void handleExport('selected-only')}
-                disabled={!archive || !selectedCount || Boolean(busyMessage)}
-              >
-                Export selected chats only
-              </button>
-              <button
-                className="button button--ghost"
-                type="button"
-                onClick={() => void handleExport('exclude-selected')}
-                disabled={
-                  !archive ||
-                  !selectedCount ||
-                  selectedCount >= conversations.length ||
-                  Boolean(busyMessage)
-                }
-              >
-                Export everything except selected
-              </button>
+            <div className="note-box">
+              <strong>Filtered export</strong>
+              <p>
+                Use the search box, chat type, and inactivity toggle to narrow the
+                list on the left. When you export, only those currently visible
+                chats are written into the new package zip.
+              </p>
             </div>
 
             {busyMessage || progress || error ? (
@@ -518,91 +637,145 @@ function App() {
                     <p className="panel__label">Active chat</p>
                     <h2>{activeConversation.displayName}</h2>
                   </div>
-                  <span className="meter">
-                    {selectedConversationIds.has(activeConversation.id)
-                      ? 'Selected'
-                      : 'Not selected'}
-                  </span>
+                  <div className="panel__actions">
+                    <span className="meter">
+                      {selectedConversationIds.has(activeConversation.id)
+                        ? 'Selected'
+                        : 'Not selected'}
+                    </span>
+                    <button
+                      className="button button--ghost button--small"
+                      type="button"
+                      onClick={() => setShowUserInfo((current) => !current)}
+                    >
+                      {showUserInfo ? 'Hide user info' : 'Show user info'}
+                    </button>
+                  </div>
                 </div>
 
-                <dl className="detail-grid">
-                  <div>
-                    <dt>Folder id</dt>
-                    <dd>{activeConversation.id}</dd>
-                  </div>
-                  <div>
-                    <dt>Type</dt>
-                    <dd>{labelForKind(activeConversation.kind)}</dd>
-                  </div>
-                  <div>
-                    <dt>Messages</dt>
-                    <dd>{formatCount(activeConversation.messageCount)}</dd>
-                  </div>
-                  <div>
-                    <dt>Files</dt>
-                    <dd>{formatCount(activeConversation.fileCount)}</dd>
-                  </div>
-                  <div>
-                    <dt>Archive size</dt>
-                    <dd>{formatBytes(activeConversation.totalBytes)}</dd>
-                  </div>
-                  <div>
-                    <dt>Last activity</dt>
-                    <dd>
-                      {activeConversation.lastActivityAt
-                        ? formatDateTime(activeConversation.lastActivityAt)
-                        : 'Unknown'}
-                    </dd>
-                  </div>
-                </dl>
-
-                {activeConversation.serverName || activeConversation.participants.length ? (
-                  <div className="stack">
-                    {activeConversation.serverName ? (
+                {showUserInfo ? (
+                  <>
+                    <dl className="detail-grid">
                       <div>
-                        <h3>Server</h3>
-                        <p>{activeConversation.serverName}</p>
+                        <dt>Folder id</dt>
+                        <dd>{activeConversation.id}</dd>
+                      </div>
+                      <div>
+                        <dt>Type</dt>
+                        <dd>{labelForKind(activeConversation.kind)}</dd>
+                      </div>
+                      <div>
+                        <dt>Messages</dt>
+                        <dd>{formatCount(activeConversation.messageCount)}</dd>
+                      </div>
+                      <div>
+                        <dt>Blank rows</dt>
+                        <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
+                      </div>
+                      <div>
+                        <dt>Files</dt>
+                        <dd>{formatCount(activeConversation.fileCount)}</dd>
+                      </div>
+                      <div>
+                        <dt>Archive size</dt>
+                        <dd>{formatBytes(activeConversation.totalBytes)}</dd>
+                      </div>
+                      <div>
+                        <dt>Last activity</dt>
+                        <dd>
+                          {activeConversation.lastActivityAt
+                            ? formatDateTime(activeConversation.lastActivityAt)
+                            : 'Unknown'}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    {activeConversation.serverName || activeConversation.participants.length ? (
+                      <div className="stack">
+                        {activeConversation.serverName ? (
+                          <div>
+                            <h3>Server</h3>
+                            <p>{activeConversation.serverName}</p>
+                          </div>
+                        ) : null}
+
+                        {activeConversation.participants.length ? (
+                          <div>
+                            <h3>Participants</h3>
+                            <p>{activeConversation.participants.join(', ')}</p>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
-
-                    {activeConversation.participants.length ? (
-                      <div>
-                        <h3>Participants</h3>
-                        <p>{activeConversation.participants.join(', ')}</p>
-                      </div>
-                    ) : null}
-                  </div>
+                  </>
                 ) : null}
               </section>
 
-              <section className="panel">
+              <section className="panel panel--fill">
                 <div className="panel__heading">
                   <div>
-                    <p className="panel__label">Preview</p>
-                    <h2>Recent transcript excerpts</h2>
+                    <p className="panel__label">Transcript</p>
+                    <h2>All transcript rows</h2>
                   </div>
+                  <span className="meter">
+                    {activeTranscript
+                      ? `${formatCount(visibleTranscript.length)} / ${formatCount(activeTranscript.length)} shown`
+                      : `${formatCount(activeConversation.messageCount)} rows`}
+                  </span>
                 </div>
 
-                {activeConversation.latestSnippets.length ? (
-                  <div className="excerpt-list">
-                    {activeConversation.latestSnippets.map((snippet) => (
-                      <article className="excerpt" key={`${snippet.id}-${snippet.timestamp ?? 'no-time'}`}>
+                {loadingTranscriptConversationId === activeConversation.id && !activeTranscript ? (
+                  <div className="panel-state">
+                    <p className="muted">
+                      Loading transcript rows for this chat.
+                      {loadingTranscriptRowCount
+                        ? ` ${formatCount(loadingTranscriptRowCount)} found so far.`
+                        : ''}
+                    </p>
+                  </div>
+                ) : transcriptError ? (
+                  <div className="status-box" role="alert">
+                    <p>{transcriptError}</p>
+                  </div>
+                ) : activeTranscript?.length ? (
+                  <div className="transcript-box" onScroll={handleTranscriptScroll}>
+                    {visibleTranscript.map((entry) => (
+                      <article
+                        className={`excerpt transcript-entry ${entry.isBlank ? 'is-blank' : ''}`}
+                        key={`${entry.id}-${entry.timestamp ?? 'no-time'}`}
+                      >
                         <header>
-                          <strong>{snippet.author}</strong>
+                          <strong>{entry.author}</strong>
                           <span>
-                            {snippet.timestamp
-                              ? formatDateTime(snippet.timestamp)
+                            {entry.timestamp
+                              ? formatDateTime(entry.timestamp)
                               : 'No timestamp'}
                           </span>
                         </header>
-                        <p>{snippet.content}</p>
+                        <p>{entry.content}</p>
                       </article>
                     ))}
+                    {hiddenTranscriptCount ? (
+                      <div className="transcript-footer">
+                        <p className="muted">
+                          {formatCount(hiddenTranscriptCount)} rows still hidden. Scroll
+                          down or load the next batch.
+                        </p>
+                        <button
+                          className="button button--ghost button--small"
+                          type="button"
+                          onClick={revealMoreTranscriptRows}
+                        >
+                          Show next {formatCount(TRANSCRIPT_RENDER_BATCH_COUNT)}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : (
                   <p className="muted">
-                    The importer found this chat folder, but not a transcript shape it
-                    could preview.
+                    {activeConversation.blankMessageCount > 0
+                      ? `This chat has ${formatCount(activeConversation.blankMessageCount)} blank rows but no visible text messages in the export.`
+                      : 'The importer found this chat folder, but not a transcript shape it could expand.'}
                   </p>
                 )}
               </section>
@@ -613,12 +786,21 @@ function App() {
                     <p className="panel__label">Files</p>
                     <h2>Package contents for this chat</h2>
                   </div>
+                  <button
+                    className="button button--ghost button--small"
+                    type="button"
+                    onClick={() => setShowFiles((current) => !current)}
+                  >
+                    {showFiles ? 'Hide files' : 'Show files'}
+                  </button>
                 </div>
-                <div className="file-list">
-                  {activeConversation.files.map((path) => (
-                    <code key={path}>{path}</code>
-                  ))}
-                </div>
+                {showFiles ? (
+                  <div className="file-list">
+                    {activeConversation.files.map((path) => (
+                      <code key={path}>{path}</code>
+                    ))}
+                  </div>
+                ) : null}
               </section>
             </>
           ) : (
@@ -636,17 +818,97 @@ function App() {
   )
 }
 
-function sumMessages(
-  conversations: ConversationSummary[],
-  selectedConversationIds: Set<string>,
-) {
-  return conversations.reduce((sum, conversation) => {
-    if (!selectedConversationIds.has(conversation.id)) {
-      return sum
+function FilterDropdown<TValue extends string>({
+  disabled,
+  label,
+  onChange,
+  options,
+  value,
+}: {
+  disabled: boolean
+  label: string
+  onChange: (value: TValue) => void
+  options: Array<{ value: TValue; label: string }>
+  value: TValue
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const selectedOption =
+    options.find((option) => option.value === value) ?? options[0]
+
+  useEffect(() => {
+    if (!open) {
+      return
     }
 
-    return sum + conversation.messageCount
-  }, 0)
+    function handlePointerDown(event: PointerEvent) {
+      if (rootRef.current?.contains(event.target as Node)) {
+        return
+      }
+
+      setOpen(false)
+    }
+
+    function handleEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setOpen(false)
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleEscape)
+
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleEscape)
+    }
+  }, [open])
+
+  function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      setOpen(true)
+    }
+  }
+
+  return (
+    <div className="filter-dropdown" ref={rootRef}>
+      <span className="filter-dropdown__label">{label}</span>
+      <button
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        className="filter-dropdown__trigger"
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen((current) => !current)}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <span className="filter-dropdown__value">{selectedOption.label}</span>
+        <span className="filter-dropdown__caret" aria-hidden="true">
+          v
+        </span>
+      </button>
+      {open ? (
+        <div className="filter-dropdown__menu" role="listbox" aria-label={label}>
+          {options.map((option) => (
+            <button
+              key={option.value}
+              className={`filter-dropdown__item ${value === option.value ? 'is-active' : ''}`}
+              role="option"
+              aria-selected={value === option.value}
+              type="button"
+              onClick={() => {
+                onChange(option.value)
+                setOpen(false)
+              }}
+            >
+              <span>{option.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 function labelForKind(kind: ConversationSummary['kind']) {
@@ -660,6 +922,15 @@ function labelForKind(kind: ConversationSummary['kind']) {
     default:
       return 'Unclassified'
   }
+}
+
+function isInactiveConversation(
+  conversation: ConversationSummary,
+  cutoffMs: number,
+) {
+  const lastActivityMs = conversation.lastActivityMs
+
+  return lastActivityMs !== undefined && lastActivityMs < cutoffMs
 }
 
 function formatCount(value: number) {
