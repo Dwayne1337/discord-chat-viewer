@@ -140,8 +140,11 @@ function App() {
   const activeTranscript = activeConversation
     ? transcriptsByConversationId[activeConversation.id]
     : undefined
-  const visibleTranscript =
-    activeTranscript?.slice(0, visibleTranscriptCount) ?? EMPTY_TRANSCRIPT
+  const visibleTranscript = activeTranscript
+    ? activeTranscript
+        .slice(Math.max(activeTranscript.length - visibleTranscriptCount, 0))
+        .reverse()
+    : EMPTY_TRANSCRIPT
   const hiddenTranscriptCount = Math.max(
     (activeTranscript?.length ?? 0) - visibleTranscript.length,
     0,
@@ -883,8 +886,8 @@ function App() {
                     {hiddenTranscriptCount ? (
                       <div className="transcript-footer">
                         <p className="muted">
-                          {formatCount(hiddenTranscriptCount)} rows still hidden. Scroll
-                          down or load the next batch.
+                          {formatCount(hiddenTranscriptCount)} older rows still
+                          hidden. Scroll down or load the next batch.
                         </p>
                         <button
                           className="button button--ghost button--small"
