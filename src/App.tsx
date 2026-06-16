@@ -735,6 +735,10 @@ function App() {
                       {progress.total > 0
                         ? ` ${formatCount(progress.current)} / ${formatCount(progress.total)}`
                         : ''}
+                      {progress.totalBytes !== undefined &&
+                      progress.currentBytes !== undefined
+                        ? ` (${formatBytes(progress.currentBytes)} / ${formatBytes(progress.totalBytes)})`
+                        : ''}
                       {progress.label ? ` - ${progress.label}` : ''}
                     </p>
                   ) : null}

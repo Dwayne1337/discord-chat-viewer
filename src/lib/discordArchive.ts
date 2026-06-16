@@ -7,6 +7,7 @@ import {
   ZipWriter,
   type Entry,
   type FileEntry,
+  type ZipWriterAddDataOptions,
 } from '@zip.js/zip.js'
 
 export type ConversationKind = 'direct' | 'group' | 'server' | 'unknown'
@@ -22,6 +23,8 @@ export interface ArchiveProgress {
   current: number
   total: number
   label?: string
+  currentBytes?: number
+  totalBytes?: number
 }
 
 export interface MessageSnippet {
@@ -309,7 +312,9 @@ export async function exportDiscordArchive(
 
   try {
     const entries = await reader.getEntries()
-    const fileEntries = entries.filter(isFileEntry)
+    const fileEntries = entries
+      .filter(isFileEntry)
+      .filter((entry) => !isIgnoredEntry(entry.filename))
     const keptEntries = fileEntries.filter((entry) => {
       const conversationId = getConversationId(entry.filename)
 
@@ -328,6 +333,34 @@ export async function exportDiscordArchive(
 
     const exportedIndex = buildIndexPayload(archive, keptConversationIds)
     let completed = 0
+    let completedBytes = 0
+    let lastByteProgressAt = 0
+    const totalBytes = keptEntries.reduce(
+      (sum, entry) => sum + entry.compressedSize,
+      0,
+    )
+
+    const reportEntryProgress = (entry: FileEntry, loadedBytes: number) => {
+      const now = Date.now()
+      const currentBytes = completedBytes + loadedBytes
+
+      if (
+        loadedBytes !== entry.compressedSize &&
+        now - lastByteProgressAt < 250
+      ) {
+        return
+      }
+
+      lastByteProgressAt = now
+      onProgress?.({
+        phase: 'Writing filtered archive',
+        current: completed,
+        total: keptEntries.length,
+        label: normalizePath(entry.filename),
+        currentBytes,
+        totalBytes,
+      })
+    }
 
     for (const entry of keptEntries) {
       const normalizedPath = normalizePath(entry.filename)
@@ -350,21 +383,24 @@ export async function exportDiscordArchive(
             getWriteOptions(entry),
           )
         } else {
-          const blob = await entry.getData(new BlobWriter())
-          await writer.add(
+          await copyOriginalEntry(
+            writer,
+            entry,
             normalizedPath,
-            new BlobReader(blob),
-            getWriteOptions(entry),
+            (loadedBytes) => reportEntryProgress(entry, loadedBytes),
           )
         }
       }
 
       completed += 1
+      completedBytes += entry.compressedSize
       onProgress?.({
         phase: 'Writing filtered archive',
         current: completed,
         total: keptEntries.length,
         label: normalizedPath,
+        currentBytes: completedBytes,
+        totalBytes,
       })
     }
 
@@ -1070,13 +1106,66 @@ function mergeLatestSnippets(
     .slice(0, PREVIEW_LIMIT)
 }
 
-function getWriteOptions(entry: FileEntry) {
+function getWriteOptions(entry: FileEntry): ZipWriterAddDataOptions {
   return {
     comment: entry.comment,
     creationDate: entry.creationDate,
     executable: entry.executable,
+    externalFileAttributes: entry.externalFileAttributes,
+    internalFileAttributes: entry.internalFileAttributes,
     lastAccessDate: entry.lastAccessDate,
     lastModDate: entry.lastModDate,
+    version: entry.version,
+    versionMadeBy: entry.versionMadeBy,
+  }
+}
+
+async function copyOriginalEntry(
+  writer: ZipWriter<Blob>,
+  entry: FileEntry,
+  normalizedPath: string,
+  onProgress?: (loadedBytes: number) => void,
+): Promise<void> {
+  if (entry.encrypted) {
+    await copyInflatedEntry(writer, entry, normalizedPath)
+    onProgress?.(entry.compressedSize)
+    return
+  }
+
+  const stream = new TransformStream<Uint8Array>()
+
+  await Promise.all([
+    entry.getData(stream.writable, {
+      onprogress: (loadedBytes) => {
+        onProgress?.(loadedBytes)
+        return undefined
+      },
+      passThrough: true,
+      transferStreams: false,
+      useWebWorkers: false,
+    }),
+    writer.add(normalizedPath, stream.readable, getPassThroughWriteOptions(entry)),
+  ])
+}
+
+async function copyInflatedEntry(
+  writer: ZipWriter<Blob>,
+  entry: FileEntry,
+  normalizedPath: string,
+): Promise<void> {
+  const blob = await entry.getData(new BlobWriter())
+  await writer.add(normalizedPath, new BlobReader(blob), getWriteOptions(entry))
+}
+
+function getPassThroughWriteOptions(entry: FileEntry): ZipWriterAddDataOptions {
+  return {
+    ...getWriteOptions(entry),
+    compressionMethod: entry.compressionMethod,
+    passThrough: true,
+    signature: entry.signature,
+    transferStreams: false,
+    uncompressedSize: entry.uncompressedSize,
+    useWebWorkers: false,
   }
 }
 
