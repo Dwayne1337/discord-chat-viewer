@@ -1597,8 +1597,146 @@ function App() {
           </div>
         ) : null}
       </footer>
+
+      {busyMessage ? (
+        <BusyOverlay message={busyMessage} progress={progress} />
+      ) : null}
     </div>
   )
+}
+
+function BusyOverlay({
+  message,
+  progress,
+}: {
+  message: string
+  progress: ArchiveProgress | null
+}) {
+  const ratio = getProgressRatio(progress)
+  const hasDeterminateProgress = ratio !== null
+  const percentLabel = hasDeterminateProgress ? Math.round(ratio * 100) : null
+
+  return (
+    <div
+      className="busy-overlay"
+      role="alertdialog"
+      aria-busy="true"
+      aria-live="polite"
+      aria-modal="true"
+      aria-labelledby="busy-overlay-title"
+      aria-describedby="busy-overlay-detail"
+    >
+      <div className="busy-overlay__scrim" />
+
+      <div className="busy-overlay__panel">
+        <div className="busy-loader" aria-hidden="true">
+          <div className="busy-loader__orbit busy-loader__orbit--outer" />
+          <div className="busy-loader__orbit busy-loader__orbit--mid" />
+          <div className="busy-loader__orbit busy-loader__orbit--inner" />
+          <div className="busy-loader__sweep" />
+          <div className="busy-loader__core">
+            <span className="busy-loader__glyph">zip</span>
+            <span className="busy-loader__pulse" />
+          </div>
+          <span className="busy-loader__dot busy-loader__dot--a" />
+          <span className="busy-loader__dot busy-loader__dot--b" />
+          <span className="busy-loader__dot busy-loader__dot--c" />
+        </div>
+
+        <div className="busy-overlay__copy" id="busy-overlay-detail">
+          <p id="busy-overlay-title" className="busy-overlay__title">
+            <span className="busy-overlay__title-text">{message}</span>
+            <span className="busy-overlay__ellipsis" aria-hidden="true">
+              <span>.</span>
+              <span>.</span>
+              <span>.</span>
+            </span>
+          </p>
+
+          <p className="busy-overlay__meta">
+            {progress ? (
+              <>
+                <span className="busy-overlay__phase" title={progress.phase}>
+                  {progress.phase}
+                </span>
+                {progress.total > 0 ? (
+                  <span className="busy-overlay__counts">
+                    {formatCount(progress.current)} / {formatCount(progress.total)}
+                  </span>
+                ) : null}
+                {progress.totalBytes !== undefined &&
+                progress.currentBytes !== undefined ? (
+                  <span className="busy-overlay__counts">
+                    {formatBytes(progress.currentBytes)} /{' '}
+                    {formatBytes(progress.totalBytes)}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span className="busy-overlay__phase">Preparing archive reader…</span>
+            )}
+          </p>
+
+          <p
+            className="busy-overlay__label"
+            title={progress?.label || undefined}
+          >
+            {progress?.label || '\u00A0'}
+          </p>
+        </div>
+
+        <div className="busy-overlay__footer">
+          <div
+            className={`busy-overlay__track ${hasDeterminateProgress ? '' : 'is-indeterminate'}`}
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percentLabel ?? undefined}
+            aria-valuetext={
+              percentLabel !== null
+                ? `${percentLabel} percent`
+                : progress?.phase ?? message
+            }
+          >
+            <div
+              className="busy-overlay__fill"
+              style={
+                hasDeterminateProgress
+                  ? { width: `${Math.max(ratio * 100, 2)}%` }
+                  : undefined
+              }
+            />
+          </div>
+
+          <p
+            className={`busy-overlay__percent ${percentLabel === null ? 'busy-overlay__percent--muted' : ''}`}
+          >
+            {percentLabel !== null ? `${percentLabel}%` : 'working'}
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function getProgressRatio(progress: ArchiveProgress | null): number | null {
+  if (!progress) {
+    return null
+  }
+
+  if (progress.total > 0) {
+    return Math.min(Math.max(progress.current / progress.total, 0), 1)
+  }
+
+  if (
+    progress.totalBytes !== undefined &&
+    progress.currentBytes !== undefined &&
+    progress.totalBytes > 0
+  ) {
+    return Math.min(Math.max(progress.currentBytes / progress.totalBytes, 0), 1)
+  }
+
+  return null
 }
 
 function toggleKindFilter(
