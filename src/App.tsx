@@ -166,6 +166,7 @@ function App() {
   const [filters, setFilters] = useState<AdvancedFilters>(DEFAULT_FILTERS)
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false)
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
+  const [busyMode, setBusyMode] = useState<'import' | 'export' | null>(null)
   const [progress, setProgress] = useState<ArchiveProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showUserInfo, setShowUserInfo] = useState(false)
@@ -482,8 +483,12 @@ function App() {
     }
 
     setBusyMessage('Importing archive')
+    setBusyMode('import')
     setProgress(null)
     setError(null)
+
+    // Let the busy overlay paint before CPU-heavy zip work starts.
+    await yieldToBrowser()
 
     try {
       const parsedArchive = await importDiscordArchive(file, setProgress)
@@ -506,6 +511,7 @@ function App() {
       setError(message)
     } finally {
       setBusyMessage(null)
+      setBusyMode(null)
       setProgress(null)
     }
   }
@@ -522,8 +528,13 @@ function App() {
       slim: true,
     }
 
-    setBusyMessage('Building filtered package.zip')
+    setBusyMessage('Exporting filtered package')
+    setBusyMode('export')
+    setProgress(null)
     setError(null)
+
+    // Let the busy overlay paint before CPU-heavy zip work starts.
+    await yieldToBrowser()
 
     try {
       const blob = await exportDiscordArchive(
@@ -543,6 +554,7 @@ function App() {
       setError(message)
     } finally {
       setBusyMessage(null)
+      setBusyMode(null)
       setProgress(null)
     }
   }
@@ -1598,27 +1610,32 @@ function App() {
         ) : null}
       </footer>
 
-      {busyMessage ? (
-        <BusyOverlay message={busyMessage} progress={progress} />
+      {busyMessage && busyMode ? (
+        <BusyOverlay mode={busyMode} message={busyMessage} progress={progress} />
       ) : null}
     </div>
   )
 }
 
 function BusyOverlay({
+  mode,
   message,
   progress,
 }: {
+  mode: 'import' | 'export'
   message: string
   progress: ArchiveProgress | null
 }) {
   const ratio = getProgressRatio(progress)
   const hasDeterminateProgress = ratio !== null
   const percentLabel = hasDeterminateProgress ? Math.round(ratio * 100) : null
+  const idleDetail =
+    mode === 'export' ? 'Preparing filtered package…' : 'Preparing archive reader…'
+  const glyph = mode === 'export' ? 'out' : 'zip'
 
   return (
     <div
-      className="busy-overlay"
+      className={`busy-overlay busy-overlay--${mode}`}
       role="alertdialog"
       aria-busy="true"
       aria-live="polite"
@@ -1635,7 +1652,7 @@ function BusyOverlay({
           <div className="busy-loader__orbit busy-loader__orbit--inner" />
           <div className="busy-loader__sweep" />
           <div className="busy-loader__core">
-            <span className="busy-loader__glyph">zip</span>
+            <span className="busy-loader__glyph">{glyph}</span>
             <span className="busy-loader__pulse" />
           </div>
           <span className="busy-loader__dot busy-loader__dot--a" />
@@ -1673,7 +1690,7 @@ function BusyOverlay({
                 ) : null}
               </>
             ) : (
-              <span className="busy-overlay__phase">Preparing archive reader…</span>
+              <span className="busy-overlay__phase">{idleDetail}</span>
             )}
           </p>
 
@@ -1737,6 +1754,14 @@ function getProgressRatio(progress: ArchiveProgress | null): number | null {
   }
 
   return null
+}
+
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve())
+    })
+  })
 }
 
 function toggleKindFilter(
