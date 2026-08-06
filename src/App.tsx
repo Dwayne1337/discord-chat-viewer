@@ -4,6 +4,7 @@ import {
   type UIEvent,
   useDeferredValue,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -15,30 +16,140 @@ import {
   isConversationInactive,
   loadConversationTranscript,
   type ArchiveProgress,
+  type ConversationKind,
   type ConversationSummary,
   type DiscordArchive,
   type TranscriptEntry,
 } from './lib/discordArchive'
 
-type FilterMode = 'all' | 'direct' | 'group' | 'server'
-type SortMode = 'recent' | 'messages' | 'name'
+type SortMode =
+  | 'recent'
+  | 'oldest'
+  | 'messages'
+  | 'name'
+  | 'size'
+  | 'blanks'
+  | 'participants'
+  | 'files'
+type SearchScope = 'anywhere' | 'name' | 'participants' | 'server' | 'id' | 'messages'
+type SearchMatchMode = 'contains' | 'all-words' | 'exact'
+type ActivityFilter =
+  | 'any'
+  | 'active-30d'
+  | 'active-90d'
+  | 'active-1y'
+  | 'inactive-2y'
+  | 'no-timestamp'
+type TriState = 'any' | 'yes' | 'no'
+type SelectionFilter = 'any' | 'selected' | 'unselected'
+type KindFilterValue = Exclude<ConversationKind, 'unknown'> | 'unknown'
+
+interface AdvancedFilters {
+  query: string
+  searchScope: SearchScope
+  matchMode: SearchMatchMode
+  kinds: KindFilterValue[]
+  activity: ActivityFilter
+  lastActivityAfter: string
+  lastActivityBefore: string
+  minMessages: string
+  maxMessages: string
+  minParticipants: string
+  maxParticipants: string
+  minFiles: string
+  maxFiles: string
+  hasBlankRows: TriState
+  hasAttachmentsInPreview: TriState
+  server: string
+  selection: SelectionFilter
+  sortMode: SortMode
+}
+
 const EMPTY_CONVERSATIONS: ConversationSummary[] = []
 const EMPTY_TRANSCRIPT: TranscriptEntry[] = []
 const TWO_YEARS_MS = 1000 * 60 * 60 * 24 * 365 * 2
+const ONE_YEAR_MS = 1000 * 60 * 60 * 24 * 365
+const NINETY_DAYS_MS = 1000 * 60 * 60 * 24 * 90
+const THIRTY_DAYS_MS = 1000 * 60 * 60 * 24 * 30
 const TRANSCRIPT_INITIAL_RENDER_COUNT = 250
 const TRANSCRIPT_RENDER_BATCH_COUNT = 250
 const TRANSCRIPT_SCROLL_THRESHOLD_PX = 320
-const FILTER_MODE_OPTIONS: Array<{ value: FilterMode; label: string }> = [
-  { value: 'all', label: 'All chats' },
-  { value: 'direct', label: 'Direct messages' },
-  { value: 'group', label: 'Group chats' },
-  { value: 'server', label: 'Server channels' },
+
+const DEFAULT_FILTERS: AdvancedFilters = {
+  query: '',
+  searchScope: 'anywhere',
+  matchMode: 'contains',
+  kinds: [],
+  activity: 'any',
+  lastActivityAfter: '',
+  lastActivityBefore: '',
+  minMessages: '',
+  maxMessages: '',
+  minParticipants: '',
+  maxParticipants: '',
+  minFiles: '',
+  maxFiles: '',
+  hasBlankRows: 'any',
+  hasAttachmentsInPreview: 'any',
+  server: '',
+  selection: 'any',
+  sortMode: 'recent',
+}
+
+const KIND_FILTER_OPTIONS: Array<{ value: KindFilterValue; label: string }> = [
+  { value: 'direct', label: 'DM' },
+  { value: 'group', label: 'Group' },
+  { value: 'server', label: 'Server' },
+  { value: 'unknown', label: 'Other' },
 ]
+
+const SEARCH_SCOPE_OPTIONS: Array<{ value: SearchScope; label: string }> = [
+  { value: 'anywhere', label: 'Anywhere' },
+  { value: 'name', label: 'Name' },
+  { value: 'participants', label: 'Participants' },
+  { value: 'server', label: 'Server' },
+  { value: 'id', label: 'Folder id' },
+  { value: 'messages', label: 'Message text' },
+]
+
+const SEARCH_MATCH_OPTIONS: Array<{ value: SearchMatchMode; label: string }> = [
+  { value: 'contains', label: 'Contains' },
+  { value: 'all-words', label: 'All words' },
+  { value: 'exact', label: 'Exact phrase' },
+]
+
+const ACTIVITY_FILTER_OPTIONS: Array<{ value: ActivityFilter; label: string }> = [
+  { value: 'any', label: 'Any activity' },
+  { value: 'active-30d', label: 'Active in 30 days' },
+  { value: 'active-90d', label: 'Active in 90 days' },
+  { value: 'active-1y', label: 'Active in 1 year' },
+  { value: 'inactive-2y', label: 'Inactive 2y+' },
+  { value: 'no-timestamp', label: 'No timestamp' },
+]
+
+const TRI_STATE_OPTIONS: Array<{ value: TriState; label: string }> = [
+  { value: 'any', label: 'Any' },
+  { value: 'yes', label: 'Yes' },
+  { value: 'no', label: 'No' },
+]
+
+const SELECTION_FILTER_OPTIONS: Array<{ value: SelectionFilter; label: string }> = [
+  { value: 'any', label: 'Any selection' },
+  { value: 'selected', label: 'Selected only' },
+  { value: 'unselected', label: 'Unselected only' },
+]
+
 const SORT_MODE_OPTIONS: Array<{ value: SortMode; label: string }> = [
   { value: 'recent', label: 'Recent activity' },
+  { value: 'oldest', label: 'Oldest activity' },
   { value: 'messages', label: 'Message count' },
   { value: 'name', label: 'Name' },
+  { value: 'size', label: 'Archive size' },
+  { value: 'blanks', label: 'Blank rows' },
+  { value: 'participants', label: 'Participants' },
+  { value: 'files', label: 'File count' },
 ]
+
 const DISPLAY_GLYPH_FALLBACKS: Record<string, string> = {
   '⸸': '†',
 }
@@ -52,10 +163,8 @@ function App() {
   const [selectedConversationIds, setSelectedConversationIds] = useState<Set<string>>(
     new Set(),
   )
-  const [query, setQuery] = useState('')
-  const [filterMode, setFilterMode] = useState<FilterMode>('all')
-  const [sortMode, setSortMode] = useState<SortMode>('recent')
-  const [showInactiveOnly, setShowInactiveOnly] = useState(false)
+  const [filters, setFilters] = useState<AdvancedFilters>(DEFAULT_FILTERS)
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false)
   const [busyMessage, setBusyMessage] = useState<string | null>(null)
   const [progress, setProgress] = useState<ArchiveProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -71,47 +180,161 @@ function App() {
   const [visibleTranscriptCount, setVisibleTranscriptCount] = useState(
     TRANSCRIPT_INITIAL_RENDER_COUNT,
   )
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState(false)
+  const [rightSidebarOpen, setRightSidebarOpen] = useState(false)
+  const [bottomBarOpen, setBottomBarOpen] = useState(false)
 
-  const deferredQuery = useDeferredValue(query.trim().toLowerCase())
+  const deferredQuery = useDeferredValue(filters.query.trim().toLowerCase())
   const conversations = archive?.conversations ?? EMPTY_CONVERSATIONS
-  const inactiveCutoffMs = Date.now() - TWO_YEARS_MS
-  const inactiveConversationCount = conversations.reduce(
-    (sum, conversation) =>
-      sum + (isConversationInactive(conversation, inactiveCutoffMs) ? 1 : 0),
-    0,
+  const inactiveConversationCount = useMemo(() => {
+    const inactiveCutoffMs = Date.now() - TWO_YEARS_MS
+
+    return conversations.reduce(
+      (sum, conversation) =>
+        sum + (isConversationInactive(conversation, inactiveCutoffMs) ? 1 : 0),
+      0,
+    )
+  }, [conversations])
+
+  const serverOptions = useMemo(() => {
+    const names = new Set<string>()
+
+    for (const conversation of conversations) {
+      if (conversation.serverName) {
+        names.add(conversation.serverName)
+      }
+    }
+
+    return Array.from(names).sort((left, right) => left.localeCompare(right))
+  }, [conversations])
+
+  const activeFilterCount = useMemo(
+    () => countActiveFilters(filters),
+    [filters],
   )
 
-  const filteredConversations = conversations
-    .filter((conversation) => {
-      if (filterMode !== 'all' && conversation.kind !== filterMode) {
-        return false
-      }
+  const filteredConversations = useMemo(() => {
+    const nowMs = Date.now()
+    const minMessages = parseOptionalNumber(filters.minMessages)
+    const maxMessages = parseOptionalNumber(filters.maxMessages)
+    const minParticipants = parseOptionalNumber(filters.minParticipants)
+    const maxParticipants = parseOptionalNumber(filters.maxParticipants)
+    const minFiles = parseOptionalNumber(filters.minFiles)
+    const maxFiles = parseOptionalNumber(filters.maxFiles)
+    const afterMs = parseDateInputStartMs(filters.lastActivityAfter)
+    const beforeMs = parseDateInputEndMs(filters.lastActivityBefore)
+    const kindSet =
+      filters.kinds.length > 0 ? new Set<ConversationKind>(filters.kinds) : null
+    const queryTokens =
+      filters.matchMode === 'all-words'
+        ? deferredQuery.split(/\s+/).filter(Boolean)
+        : []
 
-      if (showInactiveOnly && !isConversationInactive(conversation, inactiveCutoffMs)) {
-        return false
-      }
+    return conversations
+      .filter((conversation) => {
+        if (kindSet && !kindSet.has(conversation.kind)) {
+          return false
+        }
 
-      if (!deferredQuery) {
-        return true
-      }
+        if (filters.server && conversation.serverName !== filters.server) {
+          return false
+        }
 
-      return conversation.searchText.includes(deferredQuery)
-    })
-    .sort((left, right) => {
-      if (sortMode === 'messages') {
-        const delta = right.messageCount - left.messageCount
-        return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
-      }
+        if (filters.selection === 'selected' && !selectedConversationIds.has(conversation.id)) {
+          return false
+        }
 
-      if (sortMode === 'name') {
-        return left.displayName.localeCompare(right.displayName)
-      }
+        if (
+          filters.selection === 'unselected' &&
+          selectedConversationIds.has(conversation.id)
+        ) {
+          return false
+        }
 
-      return (
-        (right.lastActivityMs ?? 0) - (left.lastActivityMs ?? 0) ||
-        left.displayName.localeCompare(right.displayName)
-      )
-    })
+        if (!matchesActivityFilter(conversation, filters.activity, nowMs)) {
+          return false
+        }
+
+        if (afterMs !== undefined) {
+          if (
+            conversation.lastActivityMs === undefined ||
+            conversation.lastActivityMs < afterMs
+          ) {
+            return false
+          }
+        }
+
+        if (beforeMs !== undefined) {
+          if (
+            conversation.lastActivityMs === undefined ||
+            conversation.lastActivityMs > beforeMs
+          ) {
+            return false
+          }
+        }
+
+        if (minMessages !== undefined && conversation.messageCount < minMessages) {
+          return false
+        }
+
+        if (maxMessages !== undefined && conversation.messageCount > maxMessages) {
+          return false
+        }
+
+        if (
+          minParticipants !== undefined &&
+          conversation.participants.length < minParticipants
+        ) {
+          return false
+        }
+
+        if (
+          maxParticipants !== undefined &&
+          conversation.participants.length > maxParticipants
+        ) {
+          return false
+        }
+
+        if (minFiles !== undefined && conversation.fileCount < minFiles) {
+          return false
+        }
+
+        if (maxFiles !== undefined && conversation.fileCount > maxFiles) {
+          return false
+        }
+
+        if (filters.hasBlankRows === 'yes' && conversation.blankMessageCount <= 0) {
+          return false
+        }
+
+        if (filters.hasBlankRows === 'no' && conversation.blankMessageCount > 0) {
+          return false
+        }
+
+        if (filters.hasAttachmentsInPreview !== 'any') {
+          const hasAttachments = conversation.latestSnippets.some(
+            (snippet) => snippet.attachmentCount > 0,
+          )
+
+          if (filters.hasAttachmentsInPreview === 'yes' && !hasAttachments) {
+            return false
+          }
+
+          if (filters.hasAttachmentsInPreview === 'no' && hasAttachments) {
+            return false
+          }
+        }
+
+        return matchesSearchQuery(
+          conversation,
+          deferredQuery,
+          filters.searchScope,
+          filters.matchMode,
+          queryTokens,
+        )
+      })
+      .sort((left, right) => compareConversations(left, right, filters.sortMode))
+  }, [conversations, deferredQuery, filters, selectedConversationIds])
 
   const activeConversation =
     filteredConversations.find(
@@ -269,10 +492,8 @@ function App() {
         setArchive(parsedArchive)
         setSelectedConversationIds(new Set())
         setTranscriptsByConversationId({})
-        setQuery('')
-        setFilterMode('all')
-        setSortMode('recent')
-        setShowInactiveOnly(false)
+        setFilters(DEFAULT_FILTERS)
+        setAdvancedFiltersOpen(false)
         setActiveConversationId(parsedArchive.conversations[0]?.id ?? null)
       })
       setShowUserInfo(false)
@@ -380,15 +601,20 @@ function App() {
     }
   }
 
+  const statusSummary = error
+    ? 'Error'
+    : busyMessage
+      ? busyMessage
+      : archive
+        ? `${formatCount(filteredConversations.length)} chats · ${formatCount(selectedCount)} selected`
+        : 'No archive loaded'
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar__title">
           <h1>Discord archive workbench</h1>
-          <p>
-            Import your Discord data export, review every chat folder, then write
-            back a narrower <code>package.zip</code> for downstream cleanup tools.
-          </p>
+          <p>Import · filter · export slim package.zip</p>
         </div>
         <div className="topbar__actions">
           <button
@@ -405,7 +631,7 @@ function App() {
             onClick={() => void handleFilteredExport()}
             disabled={!archive || filteredConversations.length === 0 || Boolean(busyMessage)}
           >
-            Export filtered package.zip
+            Export filtered
           </button>
         </div>
       </header>
@@ -427,442 +653,505 @@ function App() {
       />
 
       <div className="workspace">
-        <aside className="sidebar">
-          <div className="sidebar__controls">
-            <div className="sidebar__heading">
-              <div>
-                <p className="panel__label">Filters</p>
-                <h2>Narrow the chat list</h2>
-              </div>
-              <span className="meter">
-                {selectedCount} selected
-              </span>
-            </div>
-
-            <div className="field">
-              <label htmlFor="conversation-search">Search chats and messages</label>
-              <input
-                id="conversation-search"
-                type="search"
-                placeholder="Name, participant, server, id, message text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                disabled={!archive}
-              />
-            </div>
-
-            <div className="filter-grid">
-              <FilterDropdown
-                disabled={!archive}
-                label="Type"
-                options={FILTER_MODE_OPTIONS}
-                value={filterMode}
-                onChange={setFilterMode}
-              />
-
-              <FilterDropdown
-                disabled={!archive}
-                label="Sort"
-                options={SORT_MODE_OPTIONS}
-                value={sortMode}
-                onChange={setSortMode}
-              />
-            </div>
-
-            <div className="filter-strip">
+        {/* ── Left: chats / filters ─────────────────────────────────────── */}
+        {leftSidebarOpen ? (
+          <aside className="sidebar sidebar--left" aria-label="Chats sidebar">
+            <div className="sidebar__header">
+              <h2>Chats</h2>
               <button
-                className={`button button--chip ${showInactiveOnly ? 'is-active' : ''}`}
+                className="icon-button"
                 type="button"
-                onClick={() => setShowInactiveOnly((current) => !current)}
-                disabled={!archive}
+                aria-label="Collapse chats sidebar"
+                aria-expanded={true}
+                onClick={() => setLeftSidebarOpen(false)}
               >
-                {showInactiveOnly ? 'Inactive 2y+ on' : 'Inactive 2y+'}
+                <span className="icon-button__glyph" aria-hidden="true">
+                  ‹
+                </span>
               </button>
             </div>
 
-            {archive ? (
-              <p className="toolbar-note">
-                {formatCount(inactiveConversationCount)} chats have no exported
-                activity from your side in the last two years.
-              </p>
-            ) : null}
+            <div className="sidebar__body">
+              <div className="sidebar__section sidebar__section--filters">
+                <div className="sidebar__heading">
+                  <div>
+                    <p className="panel__label">Filters</p>
+                    <h2>Narrow the list</h2>
+                  </div>
+                  <div className="filter-heading-meta">
+                    {activeFilterCount > 0 ? (
+                      <span className="meter meter--accent">
+                        {activeFilterCount} active
+                      </span>
+                    ) : null}
+                    <span className="meter">{selectedCount} selected</span>
+                  </div>
+                </div>
 
-            <div className="action-strip">
-              <span className="action-strip__label">Selection</span>
-              <div className="action-strip__buttons">
-                <button
-                  className="button button--chip button--small"
-                  type="button"
-                  onClick={() => setVisibleSelection(true)}
-                  disabled={!filteredConversations.length}
-                >
-                  Select shown
-                </button>
-                <button
-                  className="button button--chip button--small"
-                  type="button"
-                  onClick={() => setVisibleSelection(false)}
-                  disabled={!selectedCount}
-                >
-                  Clear shown
-                </button>
-                <button
-                  className="button button--chip button--small"
-                  type="button"
-                  onClick={() => setSelectedConversationIds(new Set())}
-                  disabled={!selectedCount}
-                >
-                  Clear all
-                </button>
-              </div>
-            </div>
-          </div>
+                <div className="field">
+                  <label htmlFor="conversation-search">Search</label>
+                  <input
+                    id="conversation-search"
+                    type="search"
+                    placeholder="Name, participant, server, id, message…"
+                    value={filters.query}
+                    onChange={(event) =>
+                      setFilters((current) => ({
+                        ...current,
+                        query: event.target.value,
+                      }))
+                    }
+                    disabled={!archive}
+                  />
+                </div>
 
-          <div className="sidebar__list">
-            <div className="sidebar__heading sidebar__heading--tight">
-              <div>
-                <p className="panel__label">Chats</p>
-                <h2>{archive ? formatCount(filteredConversations.length) : '0'} shown</h2>
-              </div>
-            </div>
+                <div className="filter-grid">
+                  <FilterDropdown
+                    disabled={!archive}
+                    label="Search in"
+                    options={SEARCH_SCOPE_OPTIONS}
+                    value={filters.searchScope}
+                    onChange={(searchScope) =>
+                      setFilters((current) => ({ ...current, searchScope }))
+                    }
+                  />
+                  <FilterDropdown
+                    disabled={!archive}
+                    label="Match"
+                    options={SEARCH_MATCH_OPTIONS}
+                    value={filters.matchMode}
+                    onChange={(matchMode) =>
+                      setFilters((current) => ({ ...current, matchMode }))
+                    }
+                  />
+                </div>
 
-            {archive ? (
-              <div className="conversation-list" role="list">
-                {filteredConversations.map((conversation) => {
-                  const selected = selectedConversationIds.has(conversation.id)
-                  const active = activeConversation?.id === conversation.id
+                <div className="filter-block">
+                  <span className="filter-block__label">Type</span>
+                  <div className="filter-strip">
+                    {KIND_FILTER_OPTIONS.map((option) => {
+                      const active = filters.kinds.includes(option.value)
 
-                  return (
-                    <article
-                      className={`conversation-card ${active ? 'is-active' : ''}`}
-                      key={conversation.id}
-                    >
-                      <div className="conversation-card__check">
+                      return (
+                        <button
+                          key={option.value}
+                          className={`button button--chip button--small ${active ? 'is-active' : ''}`}
+                          type="button"
+                          disabled={!archive}
+                          aria-pressed={active}
+                          onClick={() =>
+                            setFilters((current) => ({
+                              ...current,
+                              kinds: toggleKindFilter(current.kinds, option.value),
+                            }))
+                          }
+                        >
+                          {option.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="toolbar-note">Leave empty to include every type.</p>
+                </div>
+
+                <div className="filter-grid">
+                  <FilterDropdown
+                    disabled={!archive}
+                    label="Activity"
+                    options={ACTIVITY_FILTER_OPTIONS}
+                    value={filters.activity}
+                    onChange={(activity) =>
+                      setFilters((current) => ({ ...current, activity }))
+                    }
+                  />
+                  <FilterDropdown
+                    disabled={!archive}
+                    label="Sort"
+                    options={SORT_MODE_OPTIONS}
+                    value={filters.sortMode}
+                    onChange={(sortMode) =>
+                      setFilters((current) => ({ ...current, sortMode }))
+                    }
+                  />
+                </div>
+
+                {archive ? (
+                  <p className="toolbar-note">
+                    {formatCount(inactiveConversationCount)} chats inactive 2y+
+                  </p>
+                ) : null}
+
+                <div className="filter-advanced-toggle">
+                  <button
+                    className="button button--ghost button--small"
+                    type="button"
+                    disabled={!archive}
+                    aria-expanded={advancedFiltersOpen}
+                    onClick={() => setAdvancedFiltersOpen((current) => !current)}
+                  >
+                    {advancedFiltersOpen ? 'Hide advanced' : 'Show advanced'}
+                  </button>
+                  <button
+                    className="button button--ghost button--small"
+                    type="button"
+                    disabled={!archive || activeFilterCount === 0}
+                    onClick={() => setFilters(DEFAULT_FILTERS)}
+                  >
+                    Reset filters
+                  </button>
+                </div>
+
+                {advancedFiltersOpen ? (
+                  <div className="filter-advanced">
+                    <div className="filter-grid">
+                      <div className="field">
+                        <label htmlFor="activity-after">Last activity after</label>
                         <input
-                          aria-label={`Select ${formatDisplayText(conversation.displayName)}`}
-                          checked={selected}
-                          type="checkbox"
-                          onChange={() => toggleConversation(conversation.id)}
+                          id="activity-after"
+                          type="date"
+                          value={filters.lastActivityAfter}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              lastActivityAfter: event.target.value,
+                            }))
+                          }
                         />
                       </div>
-                      <button
-                        className="conversation-card__button"
-                        type="button"
-                        onClick={() => setActiveConversationId(conversation.id)}
-                      >
-                        <div className="conversation-card__title">
-                          <strong title={conversation.displayName}>
-                            {formatDisplayText(conversation.displayName)}
-                          </strong>
-                          <span>{labelForKind(conversation.kind)}</span>
-                        </div>
-                        <p className="conversation-card__meta">
-                          {formatCount(conversation.messageCount)} messages
-                          <span className="separator">·</span>
-                          {conversation.lastActivityAt
-                            ? formatDateTime(conversation.lastActivityAt)
-                            : 'No timestamp found'}
-                        </p>
-                        <p className="conversation-card__snippet">
-                          {conversation.latestSnippets[0]?.content ??
-                            'No text preview found in the exported transcript.'}
-                        </p>
-                      </button>
-                    </article>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className="empty-list">
-                <p>No archive loaded yet.</p>
-              </div>
-            )}
-          </div>
-        </aside>
+                      <div className="field">
+                        <label htmlFor="activity-before">Last activity before</label>
+                        <input
+                          id="activity-before"
+                          type="date"
+                          value={filters.lastActivityBefore}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              lastActivityBefore: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
 
-        <main className="main-panel">
-          <section className="panel panel--compact">
-            <div className="workspace-summary">
-              <div className="workspace-summary__header">
-                <div>
-                  <h2>Current workspace</h2>
-                  <p className="muted">
-                    Export uses the chats that remain visible after your current
-                    search and filters. The package is slimmed for tools like
-                    Discrub (Account, Messages, Servers metadata only — Activity
-                    bulk data is dropped so Helium can import it reliably).
-                  </p>
-                </div>
-              </div>
+                    <div className="filter-grid">
+                      <div className="field">
+                        <label htmlFor="min-messages">Min messages</label>
+                        <input
+                          id="min-messages"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={filters.minMessages}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              minMessages: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="max-messages">Max messages</label>
+                        <input
+                          id="max-messages"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="∞"
+                          value={filters.maxMessages}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              maxMessages: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
 
-              <div
-                className={`workspace-summary__grid${activeConversation ? '' : ' is-export-only'}`}
-              >
-                <section className="summary-card">
-                  <div className="summary-card__header">
-                    <div>
-                      <h3>Export scope</h3>
-                      <p className="summary-card__subline">
-                        The next export only includes the chats visible in the left
-                        column.
-                      </p>
+                    <div className="filter-grid">
+                      <div className="field">
+                        <label htmlFor="min-participants">Min participants</label>
+                        <input
+                          id="min-participants"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={filters.minParticipants}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              minParticipants: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="max-participants">Max participants</label>
+                        <input
+                          id="max-participants"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="∞"
+                          value={filters.maxParticipants}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              maxParticipants: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="filter-grid">
+                      <div className="field">
+                        <label htmlFor="min-files">Min files</label>
+                        <input
+                          id="min-files"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={filters.minFiles}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              minFiles: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="max-files">Max files</label>
+                        <input
+                          id="max-files"
+                          type="number"
+                          min={0}
+                          inputMode="numeric"
+                          placeholder="∞"
+                          value={filters.maxFiles}
+                          disabled={!archive}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              maxFiles: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="filter-grid">
+                      <FilterDropdown
+                        disabled={!archive}
+                        label="Blank rows"
+                        options={TRI_STATE_OPTIONS}
+                        value={filters.hasBlankRows}
+                        onChange={(hasBlankRows) =>
+                          setFilters((current) => ({ ...current, hasBlankRows }))
+                        }
+                      />
+                      <FilterDropdown
+                        disabled={!archive}
+                        label="Attachments in preview"
+                        options={TRI_STATE_OPTIONS}
+                        value={filters.hasAttachmentsInPreview}
+                        onChange={(hasAttachmentsInPreview) =>
+                          setFilters((current) => ({
+                            ...current,
+                            hasAttachmentsInPreview,
+                          }))
+                        }
+                      />
+                    </div>
+
+                    <div className="filter-grid">
+                      <div className="field">
+                        <label htmlFor="server-filter">Server</label>
+                        <select
+                          id="server-filter"
+                          value={filters.server}
+                          disabled={!archive || serverOptions.length === 0}
+                          onChange={(event) =>
+                            setFilters((current) => ({
+                              ...current,
+                              server: event.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">All servers</option>
+                          {serverOptions.map((serverName) => (
+                            <option key={serverName} value={serverName}>
+                              {formatDisplayText(serverName)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <FilterDropdown
+                        disabled={!archive}
+                        label="Selection"
+                        options={SELECTION_FILTER_OPTIONS}
+                        value={filters.selection}
+                        onChange={(selection) =>
+                          setFilters((current) => ({ ...current, selection }))
+                        }
+                      />
                     </div>
                   </div>
-                  <dl className="summary-list">
-                    <div>
-                      <dt>Chats in archive</dt>
-                      <dd>{formatCount(conversations.length)}</dd>
-                    </div>
-                    <div>
-                      <dt>Total messages</dt>
-                      <dd>{formatCount(totalMessages)}</dd>
-                    </div>
-                    <div>
-                      <dt>Visible chats</dt>
-                      <dd>{formatCount(filteredConversations.length)}</dd>
-                    </div>
-                    <div>
-                      <dt>Visible messages</dt>
-                      <dd>{formatCount(filteredMessages)}</dd>
-                    </div>
-                    <div>
-                      <dt>Blank rows</dt>
-                      <dd>{formatCount(totalBlankRows)}</dd>
-                    </div>
-                    <div>
-                      <dt>Visible blank rows</dt>
-                      <dd>{formatCount(filteredBlankRows)}</dd>
-                    </div>
-                  </dl>
-                </section>
-
-                {activeConversation ? (
-                  <section className="summary-card">
-                    <div className="summary-card__header">
-                      <div className="summary-card__title">
-                        <h3 title={activeConversation.displayName}>
-                          {formatDisplayText(activeConversation.displayName)}
-                        </h3>
-                        <p className="summary-card__subline">
-                          {labelForKind(activeConversation.kind)}
-                        </p>
-                      </div>
-                      <span className="meter">
-                        {selectedConversationIds.has(activeConversation.id)
-                          ? 'Selected'
-                          : 'Not selected'}
-                      </span>
-                    </div>
-
-                    <dl className="summary-list">
-                      <div>
-                        <dt>Messages</dt>
-                        <dd>{formatCount(activeConversation.messageCount)}</dd>
-                      </div>
-                      <div>
-                        <dt>Blank rows</dt>
-                        <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
-                      </div>
-                      <div>
-                        <dt>Last activity</dt>
-                        <dd title={activeConversation.lastActivityAt ?? 'Unknown'}>
-                          {activeConversation.lastActivityAt
-                            ? formatDateTime(activeConversation.lastActivityAt)
-                            : 'Unknown'}
-                        </dd>
-                      </div>
-                    </dl>
-
-                    <div className="summary-card__footer">
-                      <button
-                        className="button button--ghost button--small"
-                        type="button"
-                        onClick={() => setShowUserInfo((current) => !current)}
-                      >
-                        {showUserInfo ? 'Hide user info' : 'Show user info'}
-                      </button>
-                    </div>
-                  </section>
                 ) : null}
 
-                {activeConversation ? (
-                  <section className="summary-card">
-                    <div className="summary-card__header">
-                      <div>
-                        <h3>Package contents</h3>
-                        <p className="summary-card__subline">
-                          {activeConversation.fileCount
-                            ? `${formatCount(activeConversation.fileCount)} files packaged with this chat.`
-                            : 'No files packaged with this chat.'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <dl className="summary-list">
-                      <div>
-                        <dt>Folder id</dt>
-                        <dd title={activeConversation.id}>{activeConversation.id}</dd>
-                      </div>
-                      <div>
-                        <dt>Archive size</dt>
-                        <dd>{formatBytes(activeConversation.totalBytes)}</dd>
-                      </div>
-                      <div>
-                        <dt>Participants</dt>
-                        <dd>{formatCount(activeConversation.participants.length)}</dd>
-                      </div>
-                      <div>
-                        <dt>Server</dt>
-                        <dd title={activeConversation.serverName ?? 'None'}>
-                          {activeConversation.serverName
-                            ? formatDisplayText(activeConversation.serverName)
-                            : 'None'}
-                        </dd>
-                      </div>
-                    </dl>
-
-                    <div className="summary-card__footer">
-                      <button
-                        className="button button--ghost button--small"
-                        type="button"
-                        onClick={() => setShowFiles((current) => !current)}
-                      >
-                        {showFiles ? 'Hide files' : 'Show files'}
-                      </button>
-                    </div>
-                  </section>
-                ) : null}
+                <div className="action-strip">
+                  <span className="action-strip__label">Selection</span>
+                  <div className="action-strip__buttons">
+                    <button
+                      className="button button--chip button--small"
+                      type="button"
+                      onClick={() => setVisibleSelection(true)}
+                      disabled={!filteredConversations.length}
+                    >
+                      Select shown
+                    </button>
+                    <button
+                      className="button button--chip button--small"
+                      type="button"
+                      onClick={() => setVisibleSelection(false)}
+                      disabled={!selectedCount}
+                    >
+                      Clear shown
+                    </button>
+                    <button
+                      className="button button--chip button--small"
+                      type="button"
+                      onClick={() => setSelectedConversationIds(new Set())}
+                      disabled={!selectedCount}
+                    >
+                      Clear all
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              {busyMessage || progress || error ? (
-                <div className="status-box" role={error ? 'alert' : 'status'}>
-                  {busyMessage ? <strong>{busyMessage}</strong> : null}
-                  {progress ? (
-                    <p>
-                      {progress.phase}
-                      {progress.total > 0
-                        ? ` ${formatCount(progress.current)} / ${formatCount(progress.total)}`
-                        : ''}
-                      {progress.totalBytes !== undefined &&
-                      progress.currentBytes !== undefined
-                        ? ` (${formatBytes(progress.currentBytes)} / ${formatBytes(progress.totalBytes)})`
-                        : ''}
-                      {progress.label ? ` - ${progress.label}` : ''}
-                    </p>
-                  ) : null}
-                  {error ? <p>{error}</p> : null}
+              <div className="sidebar__section sidebar__section--fill">
+                <div className="sidebar__heading sidebar__heading--tight">
+                  <div>
+                    <p className="panel__label">List</p>
+                    <h2>
+                      {archive ? formatCount(filteredConversations.length) : '0'} shown
+                    </h2>
+                  </div>
                 </div>
-              ) : null}
 
-              {showWorkspaceDrawers ? (
-                <div className="workspace-summary__drawers">
-                  {showUserInfo ? (
-                    <section className="summary-drawer">
-                      <h3>User info</h3>
-                      <dl className="detail-grid">
-                        <div>
-                          <dt>Folder id</dt>
-                          <dd>{activeConversation.id}</dd>
-                        </div>
-                        <div>
-                          <dt>Type</dt>
-                          <dd>{labelForKind(activeConversation.kind)}</dd>
-                        </div>
-                        <div>
-                          <dt>Messages</dt>
-                          <dd>{formatCount(activeConversation.messageCount)}</dd>
-                        </div>
-                        <div>
-                          <dt>Blank rows</dt>
-                          <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
-                        </div>
-                        <div>
-                          <dt>Files</dt>
-                          <dd>{formatCount(activeConversation.fileCount)}</dd>
-                        </div>
-                        <div>
-                          <dt>Archive size</dt>
-                          <dd>{formatBytes(activeConversation.totalBytes)}</dd>
-                        </div>
-                        <div>
-                          <dt>Last activity</dt>
-                          <dd>
-                            {activeConversation.lastActivityAt
-                              ? formatDateTime(activeConversation.lastActivityAt)
-                              : 'Unknown'}
-                          </dd>
-                        </div>
-                      </dl>
+                {archive ? (
+                  <div className="conversation-list" role="list">
+                    {filteredConversations.map((conversation) => {
+                      const selected = selectedConversationIds.has(conversation.id)
+                      const active = activeConversation?.id === conversation.id
 
-                      {activeConversation.serverName ||
-                      activeConversation.participants.length ? (
-                        <div className="stack">
-                          {activeConversation.serverName ? (
-                            <div>
-                              <h3>Server</h3>
-                              <p title={activeConversation.serverName}>
-                                {formatDisplayText(activeConversation.serverName)}
-                              </p>
+                      return (
+                        <article
+                          className={`conversation-card ${active ? 'is-active' : ''}`}
+                          key={conversation.id}
+                        >
+                          <div className="conversation-card__check">
+                            <input
+                              aria-label={`Select ${formatDisplayText(conversation.displayName)}`}
+                              checked={selected}
+                              type="checkbox"
+                              onChange={() => toggleConversation(conversation.id)}
+                            />
+                          </div>
+                          <button
+                            className="conversation-card__button"
+                            type="button"
+                            onClick={() => setActiveConversationId(conversation.id)}
+                          >
+                            <div className="conversation-card__title">
+                              <strong title={conversation.displayName}>
+                                {formatDisplayText(conversation.displayName)}
+                              </strong>
+                              <span>{labelForKind(conversation.kind)}</span>
                             </div>
-                          ) : null}
-
-                          {activeConversation.participants.length ? (
-                            <div>
-                              <h3>Participants</h3>
-                              <p title={activeConversation.participants.join(', ')}>
-                                {activeConversation.participants
-                                  .map((participant) => formatDisplayText(participant))
-                                  .join(', ')}
-                              </p>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </section>
-                  ) : null}
-
-                  {showFiles ? (
-                    <section className="summary-drawer">
-                      <div className="summary-drawer__header">
-                        <h3>Package files</h3>
-                        <span className="meter">
-                          {formatCount(activeConversation.fileCount)}
-                        </span>
-                      </div>
-                      {activeConversation.files.length ? (
-                        <div className="file-list">
-                          {activeConversation.files.map((path) => (
-                            <code key={path}>{path}</code>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="muted">
-                          No files are packaged with this chat.
-                        </p>
-                      )}
-                    </section>
-                  ) : null}
-                </div>
-              ) : null}
+                            <p className="conversation-card__meta">
+                              {formatCount(conversation.messageCount)} messages
+                              <span className="separator">·</span>
+                              {conversation.lastActivityAt
+                                ? formatDateTime(conversation.lastActivityAt)
+                                : 'No timestamp'}
+                            </p>
+                            <p className="conversation-card__snippet">
+                              {conversation.latestSnippets[0]?.content ??
+                                'No text preview found in the exported transcript.'}
+                            </p>
+                          </button>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="empty-list">
+                    <p>No archive loaded yet.</p>
+                  </div>
+                )}
+              </div>
             </div>
-          </section>
+          </aside>
+        ) : (
+          <div className="rail" aria-label="Chats sidebar collapsed">
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="Expand chats sidebar"
+              aria-expanded={false}
+              onClick={() => setLeftSidebarOpen(true)}
+            >
+              <span className="icon-button__glyph" aria-hidden="true">
+                ›
+              </span>
+            </button>
+            {archive ? (
+              <span className="rail__badge" title="Visible chats">
+                {filteredConversations.length > 999
+                  ? '999+'
+                  : filteredConversations.length}
+              </span>
+            ) : null}
+            <span className="rail__label">Chats</span>
+          </div>
+        )}
 
+        {/* ── Center: transcript ────────────────────────────────────────── */}
+        <main className="main-panel">
           {activeConversation ? (
             <>
-              <section className="panel panel--fill">
-                <div className="panel__heading">
-                  <div>
-                    <p className="panel__label">Transcript</p>
-                    <h2>All transcript rows</h2>
-                  </div>
-                  <span className="meter">
-                    {activeTranscript
-                      ? `${formatCount(visibleTranscript.length)} / ${formatCount(activeTranscript.length)} shown`
-                      : `${formatCount(activeConversation.messageCount)} rows`}
-                  </span>
+              <div className="main-panel__header">
+                <div>
+                  <p className="panel__label">Transcript</p>
+                  <h2 title={activeConversation.displayName}>
+                    {formatDisplayText(activeConversation.displayName)}
+                  </h2>
                 </div>
+                <span className="meter">
+                  {activeTranscript
+                    ? `${formatCount(visibleTranscript.length)} / ${formatCount(activeTranscript.length)} shown`
+                    : `${formatCount(activeConversation.messageCount)} rows`}
+                </span>
+              </div>
 
-                {loadingTranscriptConversationId === activeConversation.id && !activeTranscript ? (
+              <div className="main-panel__body">
+                {loadingTranscriptConversationId === activeConversation.id &&
+                !activeTranscript ? (
                   <div className="panel-state">
                     <p className="muted">
                       Loading transcript rows for this chat.
@@ -918,22 +1207,603 @@ function App() {
                       : 'The importer found this chat folder, but not a transcript shape it could expand.'}
                   </p>
                 )}
-              </section>
-
+              </div>
             </>
           ) : (
-            <section className="panel panel--empty">
-              <h2>No chat selected</h2>
-              <p className="muted">
-                Import a package, then pick a chat from the left column to inspect
-                its files and preview text.
-              </p>
-            </section>
+            <div className="main-panel__empty">
+              <div>
+                <h2>No chat selected</h2>
+                <p className="muted">
+                  Import a package, expand the chats rail, then pick a conversation
+                  to read its transcript.
+                </p>
+              </div>
+            </div>
           )}
         </main>
+
+        {/* ── Right: details ────────────────────────────────────────────── */}
+        {rightSidebarOpen ? (
+          <aside className="sidebar sidebar--right" aria-label="Details sidebar">
+            <div className="sidebar__header">
+              <h2>Details</h2>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="Collapse details sidebar"
+                aria-expanded={true}
+                onClick={() => setRightSidebarOpen(false)}
+              >
+                <span className="icon-button__glyph" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+            </div>
+
+            <div className="sidebar__body">
+              <div className="sidebar__section sidebar__section--fill sidebar__section--scroll">
+                <div className="workspace-summary">
+                  <div className="workspace-summary__header">
+                    <div>
+                      <h2>Workspace</h2>
+                      <p>
+                        Export includes chats visible after filters. Package is slimmed
+                        for Discrub/Helium (Account, Messages, Servers only).
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="workspace-summary__grid">
+                    <section className="summary-card">
+                      <div className="summary-card__header">
+                        <div>
+                          <h3>Export scope</h3>
+                          <p className="summary-card__subline">
+                            Next export uses the visible chat list.
+                          </p>
+                        </div>
+                      </div>
+                      <dl className="summary-list">
+                        <div>
+                          <dt>Chats in archive</dt>
+                          <dd>{formatCount(conversations.length)}</dd>
+                        </div>
+                        <div>
+                          <dt>Total messages</dt>
+                          <dd>{formatCount(totalMessages)}</dd>
+                        </div>
+                        <div>
+                          <dt>Visible chats</dt>
+                          <dd>{formatCount(filteredConversations.length)}</dd>
+                        </div>
+                        <div>
+                          <dt>Visible messages</dt>
+                          <dd>{formatCount(filteredMessages)}</dd>
+                        </div>
+                        <div>
+                          <dt>Blank rows</dt>
+                          <dd>{formatCount(totalBlankRows)}</dd>
+                        </div>
+                        <div>
+                          <dt>Visible blank rows</dt>
+                          <dd>{formatCount(filteredBlankRows)}</dd>
+                        </div>
+                      </dl>
+                    </section>
+
+                    {activeConversation ? (
+                      <section className="summary-card">
+                        <div className="summary-card__header">
+                          <div className="summary-card__title">
+                            <h3 title={activeConversation.displayName}>
+                              {formatDisplayText(activeConversation.displayName)}
+                            </h3>
+                            <p className="summary-card__subline">
+                              {labelForKind(activeConversation.kind)}
+                            </p>
+                          </div>
+                          <span className="meter">
+                            {selectedConversationIds.has(activeConversation.id)
+                              ? 'Selected'
+                              : 'Not selected'}
+                          </span>
+                        </div>
+
+                        <dl className="summary-list">
+                          <div>
+                            <dt>Messages</dt>
+                            <dd>{formatCount(activeConversation.messageCount)}</dd>
+                          </div>
+                          <div>
+                            <dt>Blank rows</dt>
+                            <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
+                          </div>
+                          <div>
+                            <dt>Last activity</dt>
+                            <dd title={activeConversation.lastActivityAt ?? 'Unknown'}>
+                              {activeConversation.lastActivityAt
+                                ? formatDateTime(activeConversation.lastActivityAt)
+                                : 'Unknown'}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <div className="summary-card__footer">
+                          <button
+                            className="button button--ghost button--small"
+                            type="button"
+                            onClick={() => setShowUserInfo((current) => !current)}
+                          >
+                            {showUserInfo ? 'Hide user info' : 'Show user info'}
+                          </button>
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {activeConversation ? (
+                      <section className="summary-card">
+                        <div className="summary-card__header">
+                          <div>
+                            <h3>Package contents</h3>
+                            <p className="summary-card__subline">
+                              {activeConversation.fileCount
+                                ? `${formatCount(activeConversation.fileCount)} files packaged with this chat.`
+                                : 'No files packaged with this chat.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <dl className="summary-list">
+                          <div>
+                            <dt>Folder id</dt>
+                            <dd title={activeConversation.id}>{activeConversation.id}</dd>
+                          </div>
+                          <div>
+                            <dt>Archive size</dt>
+                            <dd>{formatBytes(activeConversation.totalBytes)}</dd>
+                          </div>
+                          <div>
+                            <dt>Participants</dt>
+                            <dd>{formatCount(activeConversation.participants.length)}</dd>
+                          </div>
+                          <div>
+                            <dt>Server</dt>
+                            <dd title={activeConversation.serverName ?? 'None'}>
+                              {activeConversation.serverName
+                                ? formatDisplayText(activeConversation.serverName)
+                                : 'None'}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <div className="summary-card__footer">
+                          <button
+                            className="button button--ghost button--small"
+                            type="button"
+                            onClick={() => setShowFiles((current) => !current)}
+                          >
+                            {showFiles ? 'Hide files' : 'Show files'}
+                          </button>
+                        </div>
+                      </section>
+                    ) : null}
+                  </div>
+
+                  {showWorkspaceDrawers && activeConversation ? (
+                    <div className="workspace-summary__drawers">
+                      {showUserInfo ? (
+                        <section className="summary-drawer">
+                          <h3>User info</h3>
+                          <dl className="detail-grid">
+                            <div>
+                              <dt>Folder id</dt>
+                              <dd>{activeConversation.id}</dd>
+                            </div>
+                            <div>
+                              <dt>Type</dt>
+                              <dd>{labelForKind(activeConversation.kind)}</dd>
+                            </div>
+                            <div>
+                              <dt>Messages</dt>
+                              <dd>{formatCount(activeConversation.messageCount)}</dd>
+                            </div>
+                            <div>
+                              <dt>Blank rows</dt>
+                              <dd>{formatCount(activeConversation.blankMessageCount)}</dd>
+                            </div>
+                            <div>
+                              <dt>Files</dt>
+                              <dd>{formatCount(activeConversation.fileCount)}</dd>
+                            </div>
+                            <div>
+                              <dt>Archive size</dt>
+                              <dd>{formatBytes(activeConversation.totalBytes)}</dd>
+                            </div>
+                            <div>
+                              <dt>Last activity</dt>
+                              <dd>
+                                {activeConversation.lastActivityAt
+                                  ? formatDateTime(activeConversation.lastActivityAt)
+                                  : 'Unknown'}
+                              </dd>
+                            </div>
+                          </dl>
+
+                          {activeConversation.serverName ||
+                          activeConversation.participants.length ? (
+                            <div className="stack">
+                              {activeConversation.serverName ? (
+                                <div>
+                                  <h3>Server</h3>
+                                  <p title={activeConversation.serverName}>
+                                    {formatDisplayText(activeConversation.serverName)}
+                                  </p>
+                                </div>
+                              ) : null}
+
+                              {activeConversation.participants.length ? (
+                                <div>
+                                  <h3>Participants</h3>
+                                  <p title={activeConversation.participants.join(', ')}>
+                                    {activeConversation.participants
+                                      .map((participant) => formatDisplayText(participant))
+                                      .join(', ')}
+                                  </p>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </section>
+                      ) : null}
+
+                      {showFiles ? (
+                        <section className="summary-drawer">
+                          <div className="summary-drawer__header">
+                            <h3>Package files</h3>
+                            <span className="meter">
+                              {formatCount(activeConversation.fileCount)}
+                            </span>
+                          </div>
+                          {activeConversation.files.length ? (
+                            <div className="file-list">
+                              {activeConversation.files.map((path) => (
+                                <code key={path}>{path}</code>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="muted">No files are packaged with this chat.</p>
+                          )}
+                        </section>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </aside>
+        ) : (
+          <div className="rail rail--right" aria-label="Details sidebar collapsed">
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="Expand details sidebar"
+              aria-expanded={false}
+              onClick={() => setRightSidebarOpen(true)}
+            >
+              <span className="icon-button__glyph" aria-hidden="true">
+                ‹
+              </span>
+            </button>
+            <span className="rail__label">Details</span>
+          </div>
+        )}
       </div>
+
+      {/* ── Bottom bar: status / tools ──────────────────────────────────── */}
+      <footer
+        className={`bottombar ${bottomBarOpen ? 'is-open' : 'is-collapsed'}`}
+        aria-label="Status bar"
+      >
+        <div className="bottombar__rail">
+          <div className="bottombar__rail-left">
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={bottomBarOpen ? 'Collapse bottom bar' : 'Expand bottom bar'}
+              aria-expanded={bottomBarOpen}
+              onClick={() => setBottomBarOpen((current) => !current)}
+            >
+              <span className="icon-button__glyph" aria-hidden="true">
+                {bottomBarOpen ? '▾' : '▴'}
+              </span>
+            </button>
+            <span className="bottombar__rail-label">Status</span>
+            <span className="bottombar__rail-meta">
+              <strong>{statusSummary}</strong>
+            </span>
+          </div>
+          <div className="bottombar__rail-right">
+            {archive ? (
+              <span className="meter">
+                {formatCount(filteredMessages)} visible msgs
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {bottomBarOpen ? (
+          <div className="bottombar__body">
+            <div className="bottombar__column">
+              <span className="bottombar__column-title">Activity</span>
+              {busyMessage || progress || error ? (
+                <div className="status-box" role={error ? 'alert' : 'status'}>
+                  {busyMessage ? <strong>{busyMessage}</strong> : null}
+                  {progress ? (
+                    <p>
+                      {progress.phase}
+                      {progress.total > 0
+                        ? ` ${formatCount(progress.current)} / ${formatCount(progress.total)}`
+                        : ''}
+                      {progress.totalBytes !== undefined &&
+                      progress.currentBytes !== undefined
+                        ? ` (${formatBytes(progress.currentBytes)} / ${formatBytes(progress.totalBytes)})`
+                        : ''}
+                      {progress.label ? ` - ${progress.label}` : ''}
+                    </p>
+                  ) : null}
+                  {error ? <p>{error}</p> : null}
+                </div>
+              ) : (
+                <p className="muted">
+                  {archive
+                    ? 'Idle. Import, filter, or export when ready.'
+                    : 'Import a Discord package.zip to begin.'}
+                </p>
+              )}
+            </div>
+
+            <div className="bottombar__column">
+              <span className="bottombar__column-title">Export notes</span>
+              <p className="muted">
+                Filtered export writes a slim package (Account, Messages, Servers
+                metadata). Activity bulk data is dropped so Helium can import it
+                reliably.
+              </p>
+            </div>
+
+            <div className="bottombar__column">
+              <span className="bottombar__column-title">Layout</span>
+              <div className="action-strip__buttons">
+                <button
+                  className={`button button--chip button--small ${leftSidebarOpen ? 'is-active' : ''}`}
+                  type="button"
+                  onClick={() => setLeftSidebarOpen((current) => !current)}
+                >
+                  {leftSidebarOpen ? 'Hide chats' : 'Show chats'}
+                </button>
+                <button
+                  className={`button button--chip button--small ${rightSidebarOpen ? 'is-active' : ''}`}
+                  type="button"
+                  onClick={() => setRightSidebarOpen((current) => !current)}
+                >
+                  {rightSidebarOpen ? 'Hide details' : 'Show details'}
+                </button>
+              </div>
+              <p className="toolbar-note">
+                Sidebars and this bar start collapsed so the transcript stays
+                front and center.
+              </p>
+            </div>
+          </div>
+        ) : null}
+      </footer>
     </div>
   )
+}
+
+function toggleKindFilter(
+  kinds: KindFilterValue[],
+  value: KindFilterValue,
+): KindFilterValue[] {
+  return kinds.includes(value)
+    ? kinds.filter((kind) => kind !== value)
+    : [...kinds, value]
+}
+
+function countActiveFilters(filters: AdvancedFilters): number {
+  let count = 0
+
+  if (filters.query.trim()) count += 1
+  if (filters.searchScope !== DEFAULT_FILTERS.searchScope) count += 1
+  if (filters.matchMode !== DEFAULT_FILTERS.matchMode) count += 1
+  if (filters.kinds.length > 0) count += 1
+  if (filters.activity !== DEFAULT_FILTERS.activity) count += 1
+  if (filters.lastActivityAfter) count += 1
+  if (filters.lastActivityBefore) count += 1
+  if (filters.minMessages.trim()) count += 1
+  if (filters.maxMessages.trim()) count += 1
+  if (filters.minParticipants.trim()) count += 1
+  if (filters.maxParticipants.trim()) count += 1
+  if (filters.minFiles.trim()) count += 1
+  if (filters.maxFiles.trim()) count += 1
+  if (filters.hasBlankRows !== DEFAULT_FILTERS.hasBlankRows) count += 1
+  if (filters.hasAttachmentsInPreview !== DEFAULT_FILTERS.hasAttachmentsInPreview) {
+    count += 1
+  }
+  if (filters.server) count += 1
+  if (filters.selection !== DEFAULT_FILTERS.selection) count += 1
+  if (filters.sortMode !== DEFAULT_FILTERS.sortMode) count += 1
+
+  return count
+}
+
+function parseOptionalNumber(value: string): number | undefined {
+  const trimmed = value.trim()
+
+  if (!trimmed) {
+    return undefined
+  }
+
+  const parsed = Number(trimmed)
+
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return undefined
+  }
+
+  return parsed
+}
+
+function parseDateInputStartMs(value: string): number | undefined {
+  if (!value) {
+    return undefined
+  }
+
+  const parsed = new Date(`${value}T00:00:00`).getTime()
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function parseDateInputEndMs(value: string): number | undefined {
+  if (!value) {
+    return undefined
+  }
+
+  const parsed = new Date(`${value}T23:59:59.999`).getTime()
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function matchesActivityFilter(
+  conversation: ConversationSummary,
+  activity: ActivityFilter,
+  nowMs: number,
+): boolean {
+  const lastActivityMs = conversation.lastActivityMs
+
+  switch (activity) {
+    case 'any':
+      return true
+    case 'active-30d':
+      return lastActivityMs !== undefined && lastActivityMs >= nowMs - THIRTY_DAYS_MS
+    case 'active-90d':
+      return lastActivityMs !== undefined && lastActivityMs >= nowMs - NINETY_DAYS_MS
+    case 'active-1y':
+      return lastActivityMs !== undefined && lastActivityMs >= nowMs - ONE_YEAR_MS
+    case 'inactive-2y':
+      return isConversationInactive(conversation, nowMs - TWO_YEARS_MS)
+    case 'no-timestamp':
+      return lastActivityMs === undefined
+    default:
+      return true
+  }
+}
+
+function getSearchFields(
+  conversation: ConversationSummary,
+  scope: SearchScope,
+): string[] {
+  switch (scope) {
+    case 'name':
+      return [
+        normalizeFilterText(conversation.displayName),
+        normalizeFilterText(conversation.shortName),
+      ]
+    case 'participants':
+      return conversation.participants.map((participant) =>
+        normalizeFilterText(participant),
+      )
+    case 'server':
+      return conversation.serverName
+        ? [normalizeFilterText(conversation.serverName)]
+        : []
+    case 'id':
+      return [
+        normalizeFilterText(conversation.id),
+        normalizeFilterText(conversation.folderPath),
+      ]
+    case 'messages': {
+      // searchText includes metadata + capped transcript; strip known metadata
+      // by using the full searchText as the best available message index.
+      return [normalizeFilterText(conversation.searchText)]
+    }
+    case 'anywhere':
+    default:
+      return [normalizeFilterText(conversation.searchText)]
+  }
+}
+
+function matchesSearchQuery(
+  conversation: ConversationSummary,
+  query: string,
+  scope: SearchScope,
+  matchMode: SearchMatchMode,
+  queryTokens: string[],
+): boolean {
+  if (!query) {
+    return true
+  }
+
+  const fields = getSearchFields(conversation, scope).filter(Boolean)
+
+  if (fields.length === 0) {
+    return false
+  }
+
+  if (matchMode === 'exact') {
+    return fields.some((field) => field === query)
+  }
+
+  const haystack = fields.join(' ')
+
+  if (matchMode === 'all-words') {
+    return queryTokens.every((token) => haystack.includes(token))
+  }
+
+  return haystack.includes(query)
+}
+
+function normalizeFilterText(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase()
+}
+
+function compareConversations(
+  left: ConversationSummary,
+  right: ConversationSummary,
+  sortMode: SortMode,
+): number {
+  switch (sortMode) {
+    case 'messages': {
+      const delta = right.messageCount - left.messageCount
+      return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
+    }
+    case 'name':
+      return left.displayName.localeCompare(right.displayName)
+    case 'oldest': {
+      const leftMs = left.lastActivityMs ?? Number.POSITIVE_INFINITY
+      const rightMs = right.lastActivityMs ?? Number.POSITIVE_INFINITY
+      return leftMs - rightMs || left.displayName.localeCompare(right.displayName)
+    }
+    case 'size': {
+      const delta = right.totalBytes - left.totalBytes
+      return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
+    }
+    case 'blanks': {
+      const delta = right.blankMessageCount - left.blankMessageCount
+      return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
+    }
+    case 'participants': {
+      const delta = right.participants.length - left.participants.length
+      return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
+    }
+    case 'files': {
+      const delta = right.fileCount - left.fileCount
+      return delta !== 0 ? delta : left.displayName.localeCompare(right.displayName)
+    }
+    case 'recent':
+    default:
+      return (
+        (right.lastActivityMs ?? 0) - (left.lastActivityMs ?? 0) ||
+        left.displayName.localeCompare(right.displayName)
+      )
+  }
 }
 
 function FilterDropdown<TValue extends string>({
