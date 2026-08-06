@@ -11,9 +11,7 @@
     "filter-inactive": "bun scripts/filter-inactive-package.mjs"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.2.7",
-    "@fontsource/ibm-plex-sans": "^5.2.8",
-    "@fontsource/newsreader": "^5.2.10",
+    "@fontsource/jetbrains-mono": "^5.3.0",
     "@zip.js/zip.js": "^2.8.23",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"
