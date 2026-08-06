@@ -3,6 +3,8 @@ import {
   BlobWriter,
   TextReader,
   TextWriter,
+  Uint8ArrayReader,
+  Uint8ArrayWriter,
   ZipReader,
   ZipWriter,
   type Entry,
@@ -16,6 +18,14 @@ export type ExportMode = 'selected-only' | 'exclude-selected'
 export interface ArchiveExportOptions {
   mode: ExportMode
   stripBlankRows?: boolean
+  /**
+   * Drop bulk folders tools like Discrub never need for message purge
+   * (Activity analytics, ads, emoji binaries, etc.). Keeps Account,
+   * Messages, Servers metadata, and README so the package stays valid.
+   * Defaults to true — the full Activity tree is often multi-GB and
+   * breaks browser/plugin imports of otherwise small message subsets.
+   */
+  slim?: boolean
 }
 
 export interface ArchiveProgress {
@@ -185,6 +195,29 @@ const ID_KEYS = ['id', 'ID']
 const PREVIEW_LIMIT = 4
 const TRANSCRIPT_SEARCH_TEXT_LIMIT = 30_000
 
+/** Top-level dirs that are safe to omit from cleanup-oriented exports. */
+const SLIM_EXPORT_SKIP_TOP_DIRS = new Set([
+  'activity',
+  'activities',
+  'activities_e',
+  'activities_w',
+  'ads',
+  'programs',
+  'support_tickets',
+])
+
+/**
+ * Files at or under this uncompressed size are inflated in parallel and
+ * re-added. Sequential passThrough of thousands of tiny JSON files from a
+ * multi-hundred-MB source zip is dominated by stream setup overhead in the
+ * browser; buffering small files is both faster and still snowflake-safe.
+ */
+const BUFFERED_COPY_MAX_BYTES = 4 * 1024 * 1024
+/** Parallel getData workers when buffering small zip entries. */
+const EXPORT_READ_CONCURRENCY = 12
+/** Fast deflate when re-encoding buffered entries. */
+const EXPORT_RECOMPRESS_LEVEL = 1
+
 export async function importDiscordArchive(
   file: File,
   onProgress?: (progress: ArchiveProgress) => void,
@@ -247,7 +280,7 @@ export async function importDiscordArchive(
       const summary = await summarizeConversation(
         id,
         conversationsById.get(id) ?? [],
-        indexMap[id],
+        resolveIndexName(indexMap, id),
         lookups,
       )
 
@@ -296,6 +329,28 @@ export async function importDiscordArchive(
   }
 }
 
+type PreparedExportEntry =
+  | {
+      kind: 'text'
+      path: string
+      text: string
+      entry: FileEntry
+      byteWeight: number
+    }
+  | {
+      kind: 'bytes'
+      path: string
+      bytes: Uint8Array
+      entry: FileEntry
+      byteWeight: number
+    }
+  | {
+      kind: 'stream'
+      path: string
+      entry: FileEntry
+      byteWeight: number
+    }
+
 export async function exportDiscordArchive(
   archive: DiscordArchive,
   selectedConversationIds: Set<string>,
@@ -307,16 +362,30 @@ export async function exportDiscordArchive(
     selectedConversationIds,
     options.mode,
   )
+  const slim = options.slim !== false
   const reader = new ZipReader(new BlobReader(archive.sourceFile))
-  const writer = new ZipWriter(new BlobWriter('application/zip'))
+  const writer = new ZipWriter(new BlobWriter('application/zip'), {
+    // ZIP64 so large Discord packages and many channel folders stay valid.
+    zip64: true,
+    level: EXPORT_RECOMPRESS_LEVEL,
+    useWebWorkers: false,
+  })
 
   try {
+    onProgress?.({ phase: 'Scanning archive', current: 0, total: 1 })
+
     const entries = await reader.getEntries()
     const fileEntries = entries
       .filter(isFileEntry)
       .filter((entry) => !isIgnoredEntry(entry.filename))
     const keptEntries = fileEntries.filter((entry) => {
-      const conversationId = getConversationId(entry.filename)
+      const normalizedPath = normalizePath(entry.filename)
+
+      if (slim && shouldOmitFromSlimExport(normalizedPath)) {
+        return false
+      }
+
+      const conversationId = getConversationId(normalizedPath)
 
       if (!conversationId) {
         return true
@@ -325,89 +394,196 @@ export async function exportDiscordArchive(
       return keptConversationIds.has(conversationId)
     })
 
-    onProgress?.({
-      phase: 'Writing filtered archive',
-      current: 0,
-      total: keptEntries.length,
-    })
-
     const exportedIndex = buildIndexPayload(archive, keptConversationIds)
-    let completed = 0
-    let completedBytes = 0
-    let lastByteProgressAt = 0
+    const exportedIndexText = JSON.stringify(exportedIndex)
     const totalBytes = keptEntries.reduce(
-      (sum, entry) => sum + entry.compressedSize,
+      (sum, entry) => sum + Math.max(entry.compressedSize, entry.uncompressedSize, 1),
       0,
     )
 
-    const reportEntryProgress = (entry: FileEntry, loadedBytes: number) => {
-      const now = Date.now()
-      const currentBytes = completedBytes + loadedBytes
+    onProgress?.({
+      phase: 'Reading selected files',
+      current: 0,
+      total: keptEntries.length,
+      currentBytes: 0,
+      totalBytes,
+    })
 
-      if (
-        loadedBytes !== entry.compressedSize &&
-        now - lastByteProgressAt < 250
-      ) {
+    // Phase 1: prepare entry payloads. Small files are inflated in parallel
+    // (BlobReader supports random access). Large files stay as stream copies
+    // so multi-GB Activity exports do not blow memory when slim is off.
+    let preparedCount = 0
+    let preparedBytes = 0
+    let lastProgressAt = 0
+
+    const reportPrepareProgress = (label: string) => {
+      const now = Date.now()
+      if (now - lastProgressAt < 100 && preparedCount < keptEntries.length) {
         return
       }
-
-      lastByteProgressAt = now
+      lastProgressAt = now
       onProgress?.({
-        phase: 'Writing filtered archive',
-        current: completed,
+        phase: 'Reading selected files',
+        current: preparedCount,
         total: keptEntries.length,
-        label: normalizePath(entry.filename),
-        currentBytes,
+        label,
+        currentBytes: preparedBytes,
         totalBytes,
       })
     }
 
-    for (const entry of keptEntries) {
-      const normalizedPath = normalizePath(entry.filename)
+    const prepared = await mapLimit(
+      keptEntries,
+      EXPORT_READ_CONCURRENCY,
+      async (entry): Promise<PreparedExportEntry> => {
+        const path = normalizePath(entry.filename)
+        const byteWeight = Math.max(
+          entry.compressedSize,
+          entry.uncompressedSize,
+          1,
+        )
 
-      if (archive.indexEntryPath && normalizedPath === archive.indexEntryPath) {
+        let result: PreparedExportEntry
+
+        if (archive.indexEntryPath && path === archive.indexEntryPath) {
+          result = {
+            kind: 'text',
+            path,
+            text: exportedIndexText,
+            entry,
+            byteWeight,
+          }
+        } else if (isConversationJsonPath(path)) {
+          // Always rewrite conversation JSON so 64-bit snowflake IDs are
+          // quoted strings. Discord ships `"ID": 5572…784` unquoted; any
+          // tool that does JSON.parse (Undiscord package importers, many
+          // userscripts) rounds those to …800 and every DELETE 404s.
+          const text = await entry.getData(new TextWriter(), {
+            useWebWorkers: false,
+          })
+          const rewritten = options.stripBlankRows
+            ? rewriteConversationTranscriptText(text, path)
+            : undefined
+          result = {
+            kind: 'text',
+            path,
+            text: rewritten ?? quoteNumericSnowflakeIds(text),
+            entry,
+            byteWeight,
+          }
+        } else if (shouldBufferEntry(entry)) {
+          const bytes = await entry.getData(new Uint8ArrayWriter(), {
+            useWebWorkers: false,
+          })
+          result = { kind: 'bytes', path, bytes, entry, byteWeight }
+        } else {
+          result = { kind: 'stream', path, entry, byteWeight }
+        }
+
+        preparedCount += 1
+        preparedBytes += byteWeight
+        reportPrepareProgress(path)
+        return result
+      },
+    )
+
+    // Keep original zip order (mapLimit preserves index order).
+    onProgress?.({
+      phase: 'Writing filtered archive',
+      current: 0,
+      total: prepared.length,
+      currentBytes: 0,
+      totalBytes,
+    })
+
+    let completed = 0
+    let completedBytes = 0
+    lastProgressAt = 0
+
+    for (const item of prepared) {
+      if (item.kind === 'text') {
         await writer.add(
-          normalizedPath,
-          new TextReader(JSON.stringify(exportedIndex, null, 2)),
-          getWriteOptions(entry),
+          item.path,
+          new TextReader(item.text),
+          {
+            ...getWriteOptions(item.entry),
+            level: EXPORT_RECOMPRESS_LEVEL,
+          },
+        )
+      } else if (item.kind === 'bytes') {
+        await writer.add(
+          item.path,
+          new Uint8ArrayReader(item.bytes),
+          {
+            ...getWriteOptions(item.entry),
+            level: EXPORT_RECOMPRESS_LEVEL,
+          },
         )
       } else {
-        const rewrittenEntry = options.stripBlankRows
-          ? await rewriteConversationTranscriptEntry(entry, normalizedPath)
-          : undefined
-
-        if (rewrittenEntry) {
-          await writer.add(
-            normalizedPath,
-            new TextReader(rewrittenEntry),
-            getWriteOptions(entry),
-          )
-        } else {
-          await copyOriginalEntry(
-            writer,
-            entry,
-            normalizedPath,
-            (loadedBytes) => reportEntryProgress(entry, loadedBytes),
-          )
-        }
+        await copyOriginalEntry(writer, item.entry, item.path)
       }
 
       completed += 1
-      completedBytes += entry.compressedSize
-      onProgress?.({
-        phase: 'Writing filtered archive',
-        current: completed,
-        total: keptEntries.length,
-        label: normalizedPath,
-        currentBytes: completedBytes,
-        totalBytes,
-      })
+      completedBytes += item.byteWeight
+
+      const now = Date.now()
+      if (
+        now - lastProgressAt >= 100 ||
+        completed === prepared.length ||
+        completed % 25 === 0
+      ) {
+        lastProgressAt = now
+        onProgress?.({
+          phase: 'Writing filtered archive',
+          current: completed,
+          total: prepared.length,
+          label: item.path,
+          currentBytes: completedBytes,
+          totalBytes,
+        })
+        // Let React paint progress without stalling the whole export.
+        if (completed % 50 === 0) {
+          await yieldToBrowser()
+        }
+      }
     }
+
+    onProgress?.({
+      phase: 'Finalizing archive',
+      current: prepared.length,
+      total: prepared.length,
+      currentBytes: totalBytes,
+      totalBytes,
+    })
 
     return writer.close()
   } finally {
     await reader.close()
   }
+}
+
+function shouldBufferEntry(entry: FileEntry): boolean {
+  if (entry.encrypted) {
+    return true
+  }
+
+  // Prefer uncompressed size; fall back to compressed when unknown.
+  const size =
+    entry.uncompressedSize > 0 ? entry.uncompressedSize : entry.compressedSize
+
+  return size > 0 && size <= BUFFERED_COPY_MAX_BYTES
+}
+
+function isConversationJsonPath(path: string): boolean {
+  if (!path.toLowerCase().endsWith('.json')) {
+    return false
+  }
+
+  if (!getConversationId(path) || isMessagesIndexPath(path)) {
+    return false
+  }
+
+  return true
 }
 
 export async function loadConversationTranscript(
@@ -518,8 +694,9 @@ export function buildExportFilename(
       ? 'selected-chats'
       : 'without-selected-chats'
   const refinement = options.stripBlankRows ? '-refined' : ''
+  const slimSuffix = options.slim === false ? '' : '-slim'
 
-  return `${stripped}-${suffix}${refinement}.zip`
+  return `${stripped}-${suffix}${refinement}${slimSuffix}.zip`
 }
 
 export function buildFilteredExportFilename(sourceFileName: string): string {
@@ -527,22 +704,62 @@ export function buildFilteredExportFilename(sourceFileName: string): string {
   return `${stripped}-filtered-chats.zip`
 }
 
+/**
+ * Discord folder names are often `c{channelId}` while `Messages/index.json`
+ * keys are bare snowflakes without the `c` prefix. Compare on the numeric id.
+ */
+export function conversationIdsEqual(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (!left || !right) {
+    return false
+  }
+
+  return stripConversationPrefix(left) === stripConversationPrefix(right)
+}
+
+export function isConversationInactive(
+  conversation: Pick<ConversationSummary, 'lastActivityMs'>,
+  cutoffMs: number,
+): boolean {
+  const lastActivityMs = conversation.lastActivityMs
+  return lastActivityMs !== undefined && lastActivityMs < cutoffMs
+}
+
 function buildIndexPayload(
   archive: DiscordArchive,
   keptConversationIds: Set<string>,
 ): Record<string, string> {
+  const keptSnowflakes = new Set(
+    Array.from(keptConversationIds, (id) => stripConversationPrefix(id)),
+  )
+
   const baseIndex =
     Object.keys(archive.indexMap).length > 0
       ? archive.indexMap
       : Object.fromEntries(
           archive.conversations.map((conversation) => [
-            conversation.id,
+            // Index keys must be bare channel snowflakes, matching Discord.
+            stripConversationPrefix(conversation.id),
             conversation.shortName,
           ]),
         )
 
   return Object.fromEntries(
-    Object.entries(baseIndex).filter(([id]) => keptConversationIds.has(id)),
+    Object.entries(baseIndex).filter(([id]) =>
+      keptSnowflakes.has(stripConversationPrefix(id)),
+    ),
+  )
+}
+
+function resolveIndexName(
+  indexMap: Record<string, string>,
+  conversationId: string,
+): string | undefined {
+  return (
+    indexMap[conversationId] ??
+    indexMap[stripConversationPrefix(conversationId)]
   )
 }
 
@@ -551,15 +768,46 @@ function getKeptConversationIds(
   selectedConversationIds: Set<string>,
   mode: ExportMode,
 ): Set<string> {
+  const selectedSnowflakes = new Set(
+    Array.from(selectedConversationIds, (id) => stripConversationPrefix(id)),
+  )
+
   return new Set(
     conversations
       .filter((conversation) => {
-        const selected = selectedConversationIds.has(conversation.id)
+        const selected = selectedSnowflakes.has(
+          stripConversationPrefix(conversation.id),
+        )
 
         return mode === 'selected-only' ? selected : !selected
       })
       .map((conversation) => conversation.id),
   )
+}
+
+function shouldOmitFromSlimExport(path: string): boolean {
+  const parts = normalizePath(path).split('/').filter(Boolean)
+  const top = cleanPathPart(parts[0]).toLowerCase()
+
+  if (SLIM_EXPORT_SKIP_TOP_DIRS.has(top)) {
+    return true
+  }
+
+  // Server emoji / media binaries are unused by package-based purge tools.
+  if (top === 'servers' && parts.length >= 3) {
+    const leaf = cleanPathPart(parts.at(-1)).toLowerCase()
+    const parent = cleanPathPart(parts.at(-2)).toLowerCase()
+
+    if (parent === 'emoji' || parent === 'stickers' || parent === 'sounds') {
+      return true
+    }
+
+    if (/\.(png|jpe?g|gif|webp|mp3|ogg|wav|mp4|webm|mov)$/i.test(leaf)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 async function readConversationIndex(
@@ -722,6 +970,27 @@ function summarizeTranscriptMessages(messages: unknown[]) {
       TRANSCRIPT_SEARCH_TEXT_LIMIT,
     )
 
+    // Blank rows (empty Contents, no attachments) still carry real
+    // snowflake IDs and timestamps. Count them for inactivity so a chat
+    // with only recent empty rows is not mis-classified as stale.
+    const timestampMs = toEpochMilliseconds(
+      firstDefined(candidate, MESSAGE_TIMESTAMP_KEYS),
+    )
+
+    if (
+      timestampMs !== undefined &&
+      (firstActivityMs === undefined || timestampMs < firstActivityMs)
+    ) {
+      firstActivityMs = timestampMs
+    }
+
+    if (
+      timestampMs !== undefined &&
+      (lastActivityMs === undefined || timestampMs > lastActivityMs)
+    ) {
+      lastActivityMs = timestampMs
+    }
+
     if (isBlankMessageRow(candidate)) {
       blankMessageCount += 1
       continue
@@ -730,20 +999,6 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     const snippet = createSnippet(candidate, index)
     if (!snippet) {
       continue
-    }
-
-    if (
-      snippet.timestampMs !== undefined &&
-      (firstActivityMs === undefined || snippet.timestampMs < firstActivityMs)
-    ) {
-      firstActivityMs = snippet.timestampMs
-    }
-
-    if (
-      snippet.timestampMs !== undefined &&
-      (lastActivityMs === undefined || snippet.timestampMs > lastActivityMs)
-    ) {
-      lastActivityMs = snippet.timestampMs
     }
 
     latestSnippets = mergeLatestSnippets(latestSnippets, [snippet])
@@ -918,11 +1173,22 @@ function extractConversationMetadata(
     }
   }
 
-  const directLabel =
-    kind === 'direct' && participants[0] ? participants[0] : undefined
+  // Prefer Messages/index.json labels (e.g. "Direct Message with alice#0")
+  // over raw recipient snowflakes. Only fall back to participants when the
+  // current name is missing or is itself just an id.
+  const nameIsBareId =
+    !shortName ||
+    shortName === id ||
+    shortName === lookupId ||
+    /^\d+$/.test(shortName) ||
+    /^c\d+$/i.test(shortName)
 
-  if (directLabel) {
-    shortName = directLabel
+  if (nameIsBareId) {
+    if (kind === 'direct' && participants[0]) {
+      shortName = participants[0]
+    } else if (kind === 'group' && participants.length > 0) {
+      shortName = participants.join(', ')
+    }
   }
 
   const displayName =
@@ -1169,10 +1435,14 @@ function getPassThroughWriteOptions(entry: FileEntry): ZipWriterAddDataOptions {
   }
 }
 
-async function rewriteConversationTranscriptEntry(
-  entry: FileEntry,
+/**
+ * Strip blank transcript rows and re-serialize with snowflake IDs kept as
+ * JSON strings (safe for Undiscord / any JSON.parse consumer).
+ */
+function rewriteConversationTranscriptText(
+  text: string,
   normalizedPath: string,
-): Promise<string | undefined> {
+): string | undefined {
   if (
     !normalizedPath.toLowerCase().endsWith('.json') ||
     !getConversationId(normalizedPath) ||
@@ -1181,19 +1451,52 @@ async function rewriteConversationTranscriptEntry(
     return undefined
   }
 
-  const json = await readJsonEntry(entry)
+  let json: unknown
 
-  if (json === undefined) {
+  try {
+    json = JSON.parse(quoteNumericSnowflakeIds(text))
+  } catch {
     return undefined
   }
 
   const rewritten = stripBlankRowsFromJson(json)
 
   if (rewritten.removed === 0) {
-    return undefined
+    // Still return quoted-ID form so callers always get a safe payload.
+    return quoteNumericSnowflakeIds(text)
   }
 
-  return JSON.stringify(rewritten.value, null, 2)
+  // Keep IDs as strings — do NOT unquote back to numbers.
+  return JSON.stringify(rewritten.value)
+}
+
+/**
+ * Quote unquoted numeric snowflake fields so 64-bit Discord IDs survive
+ * as strings under JSON.parse (same approach Discrub uses).
+ *
+ * Official Discord packages use `"ID": 557277432315510784`. In JavaScript
+ * that rounds to `557277432315510800`, and DELETE /channels/.../messages/{id}
+ * then returns 10008 Unknown Message for every row.
+ */
+export function quoteNumericSnowflakeIds(text: string): string {
+  let out = text
+    .replace(/([{,]\s*)"ID":\s*(\d+)/g, '$1"ID":"$2"')
+    .replace(
+      /([{,]\s*)"(id|channel_id|guild_id|user_id|message_id|owner_id|recipient_id)":\s*(\d+)/gi,
+      '$1"$2":"$3"',
+    )
+
+  // Older channel.json DMs ship recipients as bare numbers in an array.
+  out = out.replace(
+    /"recipients"\s*:\s*\[([^\]]*)\]/gi,
+    (_match, inner: string) =>
+      `"recipients":[${inner.replace(
+        /(^|,)(\s*)(\d+)(\s*)(?=,|$)/g,
+        '$1$2"$3"$4',
+      )}]`,
+  )
+
+  return out
 }
 
 function stripBlankRowsFromJson(json: unknown): { value: unknown; removed: number } {
@@ -1294,7 +1597,8 @@ function isBlankMessageRow(record: JsonRecord): boolean {
 async function readJsonEntry(entry: FileEntry): Promise<unknown | undefined> {
   try {
     const text = await entry.getData(new TextWriter())
-    return JSON.parse(text)
+    // Quote unquoted snowflake fields so transcript / summary IDs stay exact.
+    return JSON.parse(quoteNumericSnowflakeIds(text))
   } catch {
     return undefined
   }
@@ -1423,6 +1727,9 @@ function toEpochMilliseconds(value: unknown): number | undefined {
   }
 
   if (typeof value === 'string' && value.trim()) {
+    // Discord package timestamps are UTC without a zone suffix, e.g.
+    // "2022-07-24 12:34:05". Parse as UTC so inactivity cutoffs don't
+    // shift with the browser's local timezone.
     const plainTimestamp = value.match(
       /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/,
     )
@@ -1430,14 +1737,14 @@ function toEpochMilliseconds(value: unknown): number | undefined {
     if (plainTimestamp) {
       const [, year, month, day, hour, minute, second = '0'] = plainTimestamp
 
-      return new Date(
+      return Date.UTC(
         Number(year),
         Number(month) - 1,
         Number(day),
         Number(hour),
         Number(minute),
         Number(second),
-      ).getTime()
+      )
     }
 
     const parsed = Date.parse(value)
