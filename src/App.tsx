@@ -12,6 +12,7 @@ import {
   buildFilteredExportFilename,
   exportDiscordArchive,
   importDiscordArchive,
+  isConversationInactive,
   loadConversationTranscript,
   type ArchiveProgress,
   type ConversationSummary,
@@ -76,7 +77,7 @@ function App() {
   const inactiveCutoffMs = Date.now() - TWO_YEARS_MS
   const inactiveConversationCount = conversations.reduce(
     (sum, conversation) =>
-      sum + (isInactiveConversation(conversation, inactiveCutoffMs) ? 1 : 0),
+      sum + (isConversationInactive(conversation, inactiveCutoffMs) ? 1 : 0),
     0,
   )
 
@@ -86,7 +87,7 @@ function App() {
         return false
       }
 
-      if (showInactiveOnly && !isInactiveConversation(conversation, inactiveCutoffMs)) {
+      if (showInactiveOnly && !isConversationInactive(conversation, inactiveCutoffMs)) {
         return false
       }
 
@@ -293,7 +294,12 @@ function App() {
       return
     }
 
-    const exportOptions = { mode: 'selected-only' as const }
+    // Slim package: Account + filtered Messages + Servers metadata only.
+    // Keeps the archive small enough for Helium/Discrub package purge.
+    const exportOptions = {
+      mode: 'selected-only' as const,
+      slim: true,
+    }
 
     setBusyMessage('Building filtered package.zip')
     setError(null)
@@ -582,7 +588,9 @@ function App() {
                   <h2>Current workspace</h2>
                   <p className="muted">
                     Export uses the chats that remain visible after your current
-                    search and filters.
+                    search and filters. The package is slimmed for tools like
+                    Discrub (Account, Messages, Servers metadata only — Activity
+                    bulk data is dropped so Helium can import it reliably).
                   </p>
                 </div>
               </div>
@@ -1032,15 +1040,6 @@ function labelForKind(kind: ConversationSummary['kind']) {
     default:
       return 'Unclassified'
   }
-}
-
-function isInactiveConversation(
-  conversation: ConversationSummary,
-  cutoffMs: number,
-) {
-  const lastActivityMs = conversation.lastActivityMs
-
-  return lastActivityMs !== undefined && lastActivityMs < cutoffMs
 }
 
 function formatDisplayText(value: string) {
