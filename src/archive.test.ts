@@ -1,0 +1,68 @@
+import { test, expect } from 'bun:test'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter, BlobReader } from '@zip.js/zip.js'
+import { readArchive, saveArchive } from './archive.js'
+import { loadConversationTranscript } from './lib/discordArchive.js'
+
+async function fixture(path: string) {
+  const writer = new ZipWriter(new BlobWriter(), {useWebWorkers:false})
+  const files: Record<string,string> = {
+    'Messages/index.json': '{"123":"Old friend","456":"New friend","789":"Unknown date"}',
+    'Messages/c123/channel.json': '{"id":123,"type":1,"name":"Old friend"}',
+    'Messages/c123/messages.json': '[{"ID":557200000000000784,"Timestamp":"2020-01-01 12:00:00","Contents":"hello"},{"ID":557200000000000785,"Timestamp":"2020-01-01 13:00:00","Contents":""}]',
+    'Messages/c456/channel.json': '{"id":456,"type":1,"name":"New friend"}',
+    'Messages/c456/messages.json': '[{"ID":557200000000000786,"Timestamp":"2026-10-01 12:00:00","Contents":"recent"}]',
+    'Messages/c789/messages.json': '[{"ID":557200000000000787,"Contents":"no date"}]',
+    'Account/user.json': '{"id":999}',
+    'Activity/analytics.json': '{"bulk":"omit"}',
+    'README.txt': 'Discord data package'
+  }
+  for (const [name,text] of Object.entries(files)) await writer.add(name,new TextReader(text))
+  await Bun.write(path,await writer.close())
+}
+
+test('archive import, exact IDs, slim selection, blank stripping and safe exclusive output', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'discord-archive-test-'))
+  try {
+    const input = join(dir,'package.zip'), output = join(dir,'selected.zip')
+    await fixture(input)
+    const archive = await readArchive(input)
+    expect(archive.conversations.length).toBe(3)
+    const old = archive.conversations.find(c=>c.id==='c123')!
+    expect(old.messageCount).toBe(2)
+    expect(old.blankMessageCount).toBe(1)
+    const transcript = await loadConversationTranscript(archive.sourceFile,'c123')
+    expect(transcript[0]!.id).toBe('557200000000000784')
+    await saveArchive(archive,new Set(['c123']),{mode:'selected-only',stripBlankRows:true},output)
+    const reader = new ZipReader(new BlobReader(Bun.file(output)), {useWebWorkers:false})
+    const entries = await reader.getEntries()
+    expect(entries.some(e=>e.filename.startsWith('Activity/'))).toBe(false)
+    expect(entries.some(e=>e.filename.startsWith('Messages/c456/'))).toBe(false)
+    expect(entries.some(e=>e.filename==='Account/user.json')).toBe(true)
+    const index = entries.find(e=>e.filename==='Messages/index.json')!
+    if (index.directory) throw new Error('Expected file')
+    expect(JSON.parse(await index.getData!(new TextWriter()) as string)).toEqual({'123':'Old friend'})
+    const messages = entries.find(e=>e.filename==='Messages/c123/messages.json')!
+    if (messages.directory) throw new Error('Expected file')
+    const rows = JSON.parse(await messages.getData!(new TextWriter()) as string)
+    expect(rows.length).toBe(1)
+    expect(rows[0].ID).toBe('557200000000000784')
+    await reader.close()
+    const before = await readFile(output)
+    await expect(saveArchive(archive,new Set(['c123']),{mode:'selected-only'},output)).rejects.toThrow()
+    expect(await readFile(output)).toEqual(before)
+    await expect(saveArchive(archive,new Set(['c123']),{mode:'selected-only'},input)).rejects.toThrow()
+    const broken = join(dir,'broken.zip')
+    const invalid = {...archive, sourceFile:new File(['invalid zip'],'invalid.zip')}
+    await expect(saveArchive(invalid,new Set(['c123']),{mode:'selected-only'},broken)).rejects.toThrow()
+    expect(await Bun.file(broken).exists()).toBe(false)
+    const excluded = join(dir,'excluded.zip')
+    await saveArchive(archive,new Set(['c123']),{mode:'exclude-selected'},excluded)
+    expect((await readArchive(excluded)).conversations.map(c=>c.id).sort()).toEqual(['c456','c789'])
+    const result = Bun.spawn(['bun','src/cli.ts','inactive',input,join(dir,'inactive.zip'),'--years=2'])
+    expect(await result.exited).toBe(0)
+    expect((await readArchive(join(dir,'inactive.zip'))).conversations.map(c=>c.id)).toEqual(['c123'])
+  } finally { await rm(dir,{recursive:true}) }
+})

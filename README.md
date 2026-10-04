@@ -1,67 +1,80 @@
 # Discord Archive Workbench
 
-Browser-only React app for trimming a Discord data export `package.zip`, including packages meant for Discrub / Helium package-based message purge.
+A local terminal UI for browsing and trimming an official Discord data export. The interface takes its visual cues from the official [Grok Build CLI](https://github.com/xai-org/grok-build): neutral surfaces, restrained accents, a bottom command prompt and focused settings dialogs. The archive workbench keeps its own local processing and export tools.
 
-## What it does
+## Start
 
-- Imports a Discord export zip locally in the browser.
-- Discovers chat folders from the package `Messages` / `messages` directory.
-- Lists conversations with search, filters, counts, and preview snippets.
-- **Inactive 2y+ filter**: show only chats with no exported activity in the last two years.
-- Exports a slim, tool-compatible package that keeps only the currently visible chats.
+Requires Bun 1.2 or newer.
 
-### Why filtered exports used to break purge tools
-
-Official Discord packages often include multi-GB `Activity/` analytics. Older versions of this app rewrote the whole zip (including Activity) and also rewrote `Messages/index.json` with the wrong key shape (`c{id}` folder names vs bare snowflake keys). The result was a huge or invalid package that Helium/Discrub could not purge reliably.
-
-Filtered export now:
-
-1. Keeps only visible chats under `Messages/`.
-2. Rewrites `Messages/index.json` with **bare channel snowflakes** (Discord’s format).
-3. **Quotes 64-bit message IDs as JSON strings** (`"ID": "5572…784"`). Discord’s
-   official export uses unquoted numbers; JavaScript `JSON.parse` rounds them
-   (e.g. `…784` → `…800`) so Undiscord and similar tools DELETE the wrong id and
-   get 404 Unknown Message on every row. Quoted strings stay exact.
-4. Drops bulk folders purge tools do not need (`Activity`, ads, server emoji binaries, …).
-5. Keeps `Account/`, slim `Servers/` metadata, and `README.txt` so the package still validates.
-
-## Stack
-
-- Bun
-- React 19
-- TypeScript
-- Vite
-- `@zip.js/zip.js` for client-side zip read/write
-
-## Run it
-
-```bash
+```sh
 bun install
-bun run dev
+bun start
+bun start ~/Downloads/package.zip
+bun run demo
 ```
 
-Build and lint:
+The dashboard needs an interactive terminal of at least 72 columns × 22 rows. The demo uses fictional conversations and does not write exports.
 
-```bash
-bun run build
-bun run lint
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `o` | Open a zip by path; supports quoted paths and `~/` |
+| `↑` / `↓`, `j` / `k` | Move in the focused panel |
+| `Tab` | Switch between conversations and transcript |
+| `Page Up` / `Page Down`, `Home` / `End` | Navigate longer lists |
+| `1`–`6` | All, direct, group, server, inactive 2y+, selected |
+| `f` | Open all advanced filters; arrows navigate/change, Enter edits, Esc closes |
+| `r` | Reset all filters and search |
+| `/` | Open the command palette; arrows choose, Tab completes, Enter runs |
+| `Ctrl+F` | Search names, participants, IDs and indexed message text |
+| `Esc` | Cancel a prompt or clear search |
+| `Space` | Toggle the current conversation’s selection |
+| `a` / `n` | Select all visible conversations / clear selection |
+| `s` | Cycle all eight sort modes |
+| `e` | Export; enter a path or leave empty for a file beside the source |
+| `x` | Keep selected conversations / exclude selected conversations |
+| `b` | Toggle removal of blank message rows |
+| `t` | Toggle dark and light themes |
+| `?` | Open the keyboard guide |
+| `q` / `Ctrl+C` | Exit |
+
+Click conversation rows and filter tabs; scroll with the mouse wheel. Set `NO_COLOR=1` to disable colors. While an import or export runs, wait for it to finish before exiting from the dashboard.
+
+## Advanced filters
+
+Press `f`, run `/filters`, or click the filter count in the header. Use up/down to choose a field and left/right to cycle options. Press Enter to open a choice picker or edit dates and numeric limits, then Enter to apply; an empty value removes the limit. Filters apply immediately and can be combined. Press `r` to reset or Esc to return to the transcript.
+
+The command palette also supports `/open <path>`, `/search <text>`, `/inactive`, `/selected`, `/select-all`, `/select-none`, `/export <path>`, `/reset`, `/sort`, `/theme`, `/help` and `/quit`. Open, search and export use the bottom prompt, so they do not cover the transcript.
+
+The panel includes activity presets (active 30 days, 90 days, 1 year, inactive 2 years+, and unknown timestamp), inclusive last-activity before/after dates, search scope and match mode, multiple chat kinds, exact server name, minimum/maximum messages, participants and files, blank rows, attachments in the latest snippets, selected/unselected chats, and eight sort modes.
+
+The inactive preset matches chats whose **latest exported message** is older than two years; it does not pick individual old messages from an otherwise active chat. To export these chats, press `5`, then `a` to select the visible results, then `e`. Quick tabs reset the advanced kind/activity/selection settings; other advanced limits stay applied. Use `r` first for a fresh filter.
+
+## Safe exports
+
+Exports create a new zip and refuse to overwrite any existing file, including the source. A failed export removes its incomplete output. The original package is never modified.
+
+Slim exports retain Account, selected Messages, server metadata and the package README. They omit bulk Activity/ads data and server media. Channel index keys remain bare snowflakes, and numeric message IDs are quoted as strings to preserve all 64 bits for package-based purge tools. Blank-row removal is optional.
+
+Everything is processed on-device. The app does not authenticate with Discord or delete live messages. Inactivity refers to the messages present in the exported package, with a year defined as 365 days. Conversations without timestamps are excluded from the inactive filter. Message search indexes up to 30,000 characters per conversation; transcripts show the full parsed JSON message history. ZIP input and exported ZIP output require memory proportional to parsed data and the resulting archive.
+
+## Scriptable commands
+
+```sh
+bun start inspect ~/Downloads/package.zip
+bun start inactive ~/Downloads/package.zip ~/Downloads/inactive.zip --years=2
+bun run filter-inactive ~/Downloads/package.zip --years=2
+bun start --help
 ```
 
-### CLI: inactive-only package (recommended for large zips)
+`inactive` defaults to two years and writes beside the source if no output path is supplied. If no matching chats exist, it writes nothing and exits with an error. These commands work without an interactive terminal.
 
-For multi-GB packages, prefer the Node script over the browser export:
+## Development
 
-```bash
-bun scripts/filter-inactive-package.mjs ~/Desktop/package.zip ~/Desktop/package-inactive-2y.zip --years=2
+```sh
+bun run typecheck
+bun test
 ```
 
-Then import `package-inactive-2y.zip` in Discrub (Helium → discord.com) and purge.
-
-## Notes
-
-- Processing stays on-device. No server is involved.
-- The importer is resilient to minor schema differences by scanning the zip instead of assuming a single rigid file layout.
-- Chats with **no timestamps** are not treated as inactive (they stay hidden under “Inactive 2y+”).
-- Guild channels you already left often return 403 on delete; that is a Discord API limit, not a packaging bug.
-- Discord officially documents the data package at:
-  `https://support.discord.com/hc/en-us/articles/360004957991-Your-Discord-Data-Package`
+`src/lib/discordArchive.ts` handles archive parsing, transcripts and packaging. `src/archive.ts` handles filesystem access and exclusive output creation. `src/ui/` contains the terminal canvas, input parser, command palette, filters and dashboard state. The renderer coalesces rapid changes and paints only changed rows in a synchronized terminal update to reduce flicker. `src/cli.ts` launches the UI and scriptable commands. The former web app, generated web build, assets and duplicate filtering script have been removed.

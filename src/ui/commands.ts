@@ -1,0 +1,15 @@
+export const COMMANDS = [
+  {name:'filters',description:'All activity, date, count and search filters',key:'f'},
+  {name:'search',description:'Search conversations',key:'ctrl-f'},
+  {name:'inactive',description:'Chats with no exported activity in two years',key:'5'},
+  {name:'open',description:'Open a Discord package.zip',key:'o'},
+  {name:'export',description:'Export selected chats to a new zip',key:'e'},
+  {name:'select-all',description:'Select every visible conversation',key:'a'},
+  {name:'select-none',description:'Clear the selection',key:'n'},
+  {name:'selected',description:'Show selected conversations',key:'6'},
+  {name:'reset',description:'Reset all filters and search',key:'r'},
+  {name:'sort',description:'Cycle conversation sort order',key:'s'},
+  {name:'theme',description:'Switch light and dark appearance',key:'t'},
+  {name:'help',description:'Keyboard shortcuts and export options',key:'?'},
+  {name:'quit',description:'Close the workbench',key:'q'},
+]

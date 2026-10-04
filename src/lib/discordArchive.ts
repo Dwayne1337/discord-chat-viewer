@@ -222,7 +222,7 @@ export async function importDiscordArchive(
   file: File,
   onProgress?: (progress: ArchiveProgress) => void,
 ): Promise<DiscordArchive> {
-  const reader = new ZipReader(new BlobReader(file))
+  const reader = new ZipReader(new BlobReader(file), { useWebWorkers: false })
 
   try {
     onProgress?.({ phase: 'Reading archive directory', current: 0, total: 1 })
@@ -363,7 +363,7 @@ export async function exportDiscordArchive(
     options.mode,
   )
   const slim = options.slim !== false
-  const reader = new ZipReader(new BlobReader(archive.sourceFile))
+  const reader = new ZipReader(new BlobReader(archive.sourceFile), { useWebWorkers: false })
   const writer = new ZipWriter(new BlobWriter('application/zip'), {
     // ZIP64 so large Discord packages and many channel folders stay valid.
     zip64: true,
@@ -591,7 +591,7 @@ export async function loadConversationTranscript(
   conversationId: string,
   options?: TranscriptLoadOptions,
 ): Promise<TranscriptEntry[]> {
-  const reader = new ZipReader(new BlobReader(sourceFile))
+  const reader = new ZipReader(new BlobReader(sourceFile), { useWebWorkers: false })
   let lastReportedCount = 0
 
   try {
