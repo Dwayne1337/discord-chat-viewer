@@ -2,9 +2,11 @@
 import { resolve } from 'node:path'
 import { Dashboard } from './ui/dashboard.js'
 import { frameUpdate } from './ui/render.js'
+import { demoArchive, demoTranscript } from './ui/demo.js'
+import { TranscriptLoader } from './ui/transcript.js'
 import { InputParser } from './ui/input.js'
 import { readArchive, saveArchive, defaultOutput, localPath } from './archive.js'
-import { loadConversationTranscript, type DiscordArchive, type ConversationSummary } from './lib/discordArchive.js'
+import { loadConversationTranscript } from './lib/discordArchive.js'
 
 const HELP = `Discord Archive Workbench
 
@@ -18,17 +20,6 @@ Dashboard: / commands · f filters · Ctrl+F search · o open · Space select ·
            Tab switch panel · 1–6 filters · t theme · ? help · q quit
 Exports never overwrite an existing file. All processing stays local.`
 
-function demoArchive(): DiscordArchive {
-  const names = ['Maya Chen', 'Weekend plans', 'design-feedback', 'Alex Morgan', 'Old gaming crew', 'general', 'Sam Rivera', 'Book club', 'project-notes', 'Jordan Lee', 'Late night lobby', 'photography']
-  const conversations: ConversationSummary[] = names.map((name, i) => ({
-    id: `c${1000+i}`, folderPath: `Messages/c${1000+i}`, displayName: name, shortName: name,
-    kind: i%3 === 0 ? 'direct' : i%3 === 1 ? 'group' : 'server', serverName: i%3 === 2 ? 'Community' : undefined,
-    participants: ['You', name], messageCount: 24+i*173, blankMessageCount: i*2, fileCount: 2, totalBytes: 1024*(i+1), files: [],
-    latestSnippets: [], lastActivityAt: i%2 ? '2022-04-16T18:00:00Z' : '2026-09-28T10:00:00Z',
-    lastActivityMs: Date.parse(i%2 ? '2022-04-16T18:00:00Z' : '2026-09-28T10:00:00Z'), searchText: `${name} Community You hello planning`
-  }))
-  return { sourceFile: new File([], 'demo-package.zip'), importedAt: new Date().toISOString(), conversations, totalBlankMessageCount: 132, totalEntries: 26, totalFiles: 26, totalBytes: 79872, indexMap: {} }
-}
 
 async function runUI(input?: string, demo = false): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('The dashboard needs an interactive terminal. Use inspect or inactive for scripts.')
@@ -51,20 +42,23 @@ async function runUI(input?: string, demo = false): Promise<void> {
   const resize = () => { previousFrame = undefined; render() }
   const error = (e: unknown) => { model.status = e instanceof Error ? e.message : String(e); model.error = true }
   const progress = (p: import('./lib/discordArchive.js').ArchiveProgress) => { model.progress = p; render() }
-  const transcript = async () => {
+  const loader = new TranscriptLoader(async(file,id)=>demo ? demoTranscript(model.archive!.conversations.find(c=>c.id===id)!) : loadConversationTranscript(file,id))
+  const transcript = () => {
     const item = model.current
-    if (!item || model.transcriptId === item.id) return
+    if (!item) { ++transcriptToken; loader.cancel(); model.transcriptId = undefined; return }
+    if (model.transcriptId === item.id) return
     const token = ++transcriptToken
     model.transcriptId = undefined; model.transcriptScroll = 0
-    try {
-      const rows = demo ? Array.from({length:18}, (_,i) => ({ id: String(i), author: i%2 ? item.displayName : 'You', content: ['Hey! Great to catch up. How has your week been?', 'Pretty good. Shall we make a plan for Saturday?', 'Yes! I have a few ideas to share.', 'That sounds good — see you then.'][i%4]!, timestamp:'2026-09-28 10:'+String(i).padStart(2,'0'), attachmentCount:0, isBlank:false })) : await loadConversationTranscript(model.archive!.sourceFile,item.id)
-      if (token === transcriptToken && !stopped) { model.transcript = rows; model.transcriptId = item.id }
-    } catch(e) { if (token === transcriptToken) error(e) }
-    render()
+    loader.request(model.archive!.sourceFile,item.id,rows=>{
+      if (token !== transcriptToken || stopped) return
+      model.transcript = rows; model.transcriptId = item.id; render()
+    },e=>{ if (token === transcriptToken && !stopped) { error(e); render() } })
   }
+
   const load = async (path: string) => {
+    ++transcriptToken; loader.cancel()
     model.busy = true; model.error = false; render()
-    try { const archive = await readArchive(path,progress); model.load(archive); sourcePath = path }
+    try { const archive = await readArchive(path,progress); demo = false; model.load(archive); sourcePath = path }
     catch(e) { error(e) }
     finally { model.busy = false; model.progress = undefined; render() }
     await transcript()
@@ -75,7 +69,7 @@ async function runUI(input?: string, demo = false): Promise<void> {
   const wasRaw = process.stdin.isRaw
   const cleanup = () => {
     if (stopped) return
-    stopped = true; ++transcriptToken
+    stopped = true; ++transcriptToken; loader.dispose()
     clearTimeout(escapeTimer); clearTimeout(renderTimer)
     process.stdin.off('data',onData); process.stdout.off('resize',resize)
     process.off('SIGTERM',cleanup); process.off('SIGINT',cleanup); process.off('exit',cleanup)
@@ -90,7 +84,6 @@ async function runUI(input?: string, demo = false): Promise<void> {
       cleanup(); return
     }
     if (command === 'open') {
-      demo = false
       try { void load(localPath(model.submitted)) } catch(e) { error(e) }
     }
     if (command === 'transcript') void transcript()

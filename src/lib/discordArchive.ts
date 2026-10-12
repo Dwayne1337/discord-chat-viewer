@@ -69,6 +69,7 @@ export interface ConversationSummary {
   serverName?: string
   participants: string[]
   messageCount: number
+  messageContents?: string[]
   blankMessageCount: number
   fileCount: number
   totalBytes: number
@@ -846,6 +847,7 @@ async function summarizeConversation(
   let lastActivityMs: number | undefined
   let latestSnippets: MessageSnippet[] = []
   let transcriptSearchText = ''
+  const messageContents: string[] = []
 
   for (const entry of entries) {
     if (!entry.filename.toLowerCase().endsWith('.json')) {
@@ -874,6 +876,7 @@ async function summarizeConversation(
     }
 
     const transcriptSummary = summarizeTranscriptMessages(transcriptMessages)
+    for (const content of transcriptSummary.messageContents) messageContents.push(content)
     messageCount += transcriptSummary.count
     blankMessageCount += transcriptSummary.blankMessageCount
     transcriptSearchText = appendSearchText(
@@ -920,6 +923,7 @@ async function summarizeConversation(
     serverName: metadata.serverName,
     participants: metadata.participants,
     messageCount,
+    messageContents,
     blankMessageCount,
     fileCount: entries.length,
     totalBytes,
@@ -950,6 +954,7 @@ function summarizeTranscriptMessages(messages: unknown[]) {
   let lastActivityMs: number | undefined
   let latestSnippets: MessageSnippet[] = []
   let searchText = ''
+  const messageContents: string[] = []
 
   for (let index = 0; index < messages.length; index += 1) {
     const candidate = asRecord(messages[index])
@@ -959,6 +964,8 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     }
 
     count += 1
+    const transcriptEntry = createTranscriptEntry(candidate, index)
+    if (transcriptEntry) messageContents.push(transcriptEntry.content.toLowerCase())
 
     const messageContent = normalizeSearchText(
       firstString(candidate, MESSAGE_CONTENT_KEYS),
@@ -1011,6 +1018,7 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     lastActivityMs,
     latestSnippets,
     searchText,
+    messageContents,
   }
 }
 

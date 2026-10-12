@@ -1,7 +1,10 @@
+import { matchesMessage } from './transcript.js'
+import { conversationName } from './names.js'
 import type { ConversationSummary } from '../lib/discordArchive.js'
 
-export type Sort = 'recent' | 'oldest' | 'messages' | 'name' | 'size' | 'blanks' | 'participants' | 'files'
-export const SORTS: Sort[] = ['recent', 'oldest', 'messages', 'name', 'size', 'blanks', 'participants', 'files']
+const nameOrder = new Intl.Collator(undefined,{sensitivity:'base',numeric:true})
+export type Sort = 'recent' | 'oldest' | 'messages' | 'name' | 'name-desc' | 'size' | 'blanks' | 'participants' | 'files'
+export const SORTS: Sort[] = ['recent', 'oldest', 'messages', 'name', 'name-desc', 'size', 'blanks', 'participants', 'files']
 export const DEFAULT_FILTERS = {
   searchScope: 'anywhere', matchMode: 'contains', activity: 'any',
   direct: 'no', group: 'no', serverKind: 'no', unknown: 'no',
@@ -11,13 +14,13 @@ export const DEFAULT_FILTERS = {
 }
 export type AdvancedFilters = typeof DEFAULT_FILTERS
 export type FilterKey = keyof AdvancedFilters
-export type Field = { key: FilterKey | 'sort'; label: string; choices?: string[]; labels?: string[]; hint: string }
+export type Field = { key: FilterKey | 'sort' | 'messageSort'; label: string; choices?: string[]; labels?: string[]; hint: string }
 const tri = ['any', 'yes', 'no']
 export const FIELDS: Field[] = [
   {key:'activity',label:'Activity',choices:['any','active-30d','active-90d','active-1y','inactive-2y','no-timestamp'],labels:['Any activity','Active in 30 days','Active in 90 days','Active in 1 year','Inactive 2 years+','No timestamp'],hint:'Inactive = latest exported message older than 2 years; unknown dates excluded.'},
   {key:'lastActivityBefore',label:'Last activity on/before',hint:'YYYY-MM-DD, inclusive local date. Leave empty to disable.'},
   {key:'lastActivityAfter',label:'Last activity on/after',hint:'YYYY-MM-DD, inclusive local date. Leave empty to disable.'},
-  {key:'searchScope',label:'Search scope',choices:['anywhere','name','participants','server','id','messages'],hint:'Controls where the / search query matches. Message index is capped at 30k chars.'},
+  {key:'searchScope',label:'Search scope',choices:['anywhere','name','participants','server','id','messages'],hint:'Controls where the / search query matches. Searches the full message text.'},
   {key:'matchMode',label:'Search match',choices:['contains','all-words','exact'],hint:'Contains, every search word, or an exact field match (same as the old UI).'},
   {key:'direct',label:'Include direct messages',choices:['no','yes'],hint:'Choose multiple kinds. If none are enabled, every kind is included.'},
   {key:'group',label:'Include group chats',choices:['no','yes'],hint:'Choose multiple kinds. If none are enabled, every kind is included.'},
@@ -33,7 +36,8 @@ export const FIELDS: Field[] = [
   {key:'hasBlankRows',label:'Has blank message rows',choices:tri,hint:'Require, exclude or ignore conversations containing blank message rows.'},
   {key:'hasAttachmentsInPreview',label:'Has attachments in preview',choices:tri,hint:'Checks latest message snippets only, matching the previous UI.'},
   {key:'selection',label:'Selection',choices:['any','selected','unselected'],hint:'Show all, selected only or unselected only.'},
-  {key:'sort',label:'Sort by',choices:SORTS,hint:'Recent/oldest activity, message count, name, size, blanks, participants or files.'},
+  {key:'sort',label:'Chat order',choices:SORTS,labels:['Newest activity first','Oldest activity first','Most messages first','Alphabetical A–Z','Alphabetical Z–A','Largest size first','Most blank rows first','Most participants first','Most files first'],hint:'Changes the conversation order in the sidebar.'},
+  {key:'messageSort',label:'Message order',choices:['oldest','newest','alphabetical','alphabetical-reverse'],labels:['Oldest messages first','Newest messages first','Message text A–Z','Message text Z–A'],hint:'Changes the messages shown inside each chat; applies to search results too.'},
 ]
 export function validateField(key: FilterKey, input: string): string | undefined {
   const value = input.trim()
@@ -45,6 +49,28 @@ export function validateField(key: FilterKey, input: string): string | undefined
     const parsed = new Date(`${value}T00:00:00Z`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== value) return 'Enter a valid date as YYYY-MM-DD or leave empty.'
   }
+}
+const searchIndex = new WeakMap<ConversationSummary,Map<string,string[]>>()
+function searchFields(c:ConversationSummary,scope:string): string[] {
+  let index = searchIndex.get(c)
+  if (!index) { index = new Map(); searchIndex.set(c,index) }
+  let fields = index.get(scope)
+  if (!fields) {
+    const values = scope === 'name' ? [conversationName(c),c.shortName] : scope === 'participants' ? c.participants : scope === 'server' ? [c.serverName ?? ''] : scope === 'id' ? [c.id,c.folderPath] : [c.searchText]
+    fields = values.map(v=>v.trim().toLowerCase()).filter(Boolean); index.set(scope,fields)
+  }
+  return fields
+}
+const messageCounts = new WeakMap<ConversationSummary, {contents: string[]; query: string; mode: string; count: number}>()
+export function matchingMessageCount(c: ConversationSummary, query: string, mode = 'contains'): number {
+  const contents = c.messageContents ?? []
+  const normalized = query.trim().toLowerCase()
+  const cached = messageCounts.get(c)
+  if (cached?.contents === contents && cached.query === normalized && cached.mode === mode) return cached.count
+  let count = 0
+  for (const content of contents) if (matchesMessage(content, normalized, mode)) count++
+  messageCounts.set(c, {contents, query: normalized, mode, count})
+  return count
 }
 export function matchesAdvanced(c: ConversationSummary, f: AdvancedFilters, query: string, selected: Set<string>, now = Date.now()): boolean {
   const kinds = [f.direct === 'yes' ? 'direct' : '', f.group === 'yes' ? 'group' : '', f.serverKind === 'yes' ? 'server' : '', f.unknown === 'yes' ? 'unknown' : ''].filter(Boolean)
@@ -66,8 +92,12 @@ export function matchesAdvanced(c: ConversationSummary, f: AdvancedFilters, quer
   }
   const q = query.trim().toLowerCase()
   if (!q) return true
-  const fields = f.searchScope === 'name' ? [c.displayName,c.shortName] : f.searchScope === 'participants' ? c.participants : f.searchScope === 'server' ? [c.serverName ?? ''] : f.searchScope === 'id' ? [c.id,c.folderPath] : [c.searchText]
-  const normalized = fields.map(v=>v.trim().toLowerCase()).filter(Boolean)
+  if (c.messageContents && (f.searchScope === 'messages' || f.searchScope === 'anywhere')) {
+    const count = matchingMessageCount(c,q,f.matchMode)
+    if (f.searchScope === 'messages') return count > 0
+    if (count > 0) return true
+  }
+  const normalized = searchFields(c,f.searchScope)
   if (f.matchMode === 'exact') return normalized.some(v=>v===q)
   const haystack = normalized.join(' ')
   return f.matchMode === 'all-words' ? q.split(/\s+/).every(word=>haystack.includes(word)) : haystack.includes(q)
@@ -76,6 +106,6 @@ export function compareConversations(a: ConversationSummary,b: ConversationSumma
   const delta = sort === 'oldest' ? (a.lastActivityMs ?? Infinity)-(b.lastActivityMs ?? Infinity) :
     sort === 'messages' ? b.messageCount-a.messageCount : sort === 'size' ? b.totalBytes-a.totalBytes :
     sort === 'blanks' ? b.blankMessageCount-a.blankMessageCount : sort === 'participants' ? b.participants.length-a.participants.length :
-    sort === 'files' ? b.fileCount-a.fileCount : sort === 'name' ? 0 : (b.lastActivityMs ?? 0)-(a.lastActivityMs ?? 0)
-  return (Number.isNaN(delta) ? 0 : delta) || a.displayName.localeCompare(b.displayName)
+    sort === 'files' ? b.fileCount-a.fileCount : sort === 'name' || sort === 'name-desc' ? 0 : (b.lastActivityMs ?? 0)-(a.lastActivityMs ?? 0)
+  return (Number.isNaN(delta) ? 0 : delta) || (sort === 'name-desc' ? -1 : 1)*nameOrder.compare(conversationName(a),conversationName(b))
 }

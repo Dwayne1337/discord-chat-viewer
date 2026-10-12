@@ -1,5 +1,7 @@
+import { TranscriptViewport, type MessageSort } from './transcript.js'
+import { conversationName, conversationBadge } from './names.js'
 import { COMMANDS } from './commands.js'
-import { DEFAULT_FILTERS, FIELDS, SORTS, matchesAdvanced, compareConversations, validateField, type Sort, type Field } from './filters.js'
+import { DEFAULT_FILTERS, FIELDS, matchingMessageCount, matchesAdvanced, compareConversations, validateField, type Sort, type Field } from './filters.js'
 import { Canvas, THEMES, clean, pad, wrap } from './canvas.js'
 import type { InputEvent } from './input.js'
 import type { DiscordArchive, ConversationSummary, ArchiveProgress, TranscriptEntry } from '../lib/discordArchive.js'
@@ -8,18 +10,25 @@ type Filter = 'all' | 'direct' | 'group' | 'server' | 'inactive' | 'selected'
 export type Command = 'quit' | 'open' | 'export' | 'transcript'
 type Hit = { x: number; y: number; w: number; h: number; key: string }
 const filters: Filter[] = ['all', 'direct', 'group', 'server', 'inactive', 'selected']
+class Selection extends Set<string> {
+  revision = 0
+  override add(id:string): this { if (!this.has(id)) { super.add(id); this.revision++ } return this }
+  override delete(id:string): boolean { const removed = super.delete(id); if (removed) this.revision++; return removed }
+  override clear(): void { if (this.size) { super.clear(); this.revision++ } }
+}
 export class Dashboard {
   archive?: DiscordArchive
   theme: 'dark' | 'light' = 'dark'
   filter: Filter = 'all'
   query = ''
-  selected = new Set<string>()
+  selected = new Selection()
   cursor = 0
   transcript: TranscriptEntry[] = []
   transcriptId?: string
   transcriptScroll = 0
   focus: 'chats' | 'transcript' = 'chats'
   sort: Sort = 'recent'
+  messageSort: MessageSort = 'oldest'
   advanced = { ...DEFAULT_FILTERS }
   filtersOpen = false
   filterCursor = 0
@@ -42,17 +51,34 @@ export class Dashboard {
   private pageSize = 10
   private transcriptPage = 10
   private split = 45
+  private viewport = new TranscriptViewport()
+  private listSource?: ConversationSummary[]
+  private listKey = ''
+  private listCache: ConversationSummary[] = []
+  private searchBefore = ''
+  sidebarOffset = 0
+  private contentTop = 7
+  private contentBottom = 22
   get filtered(): ConversationSummary[] {
-    const cutoff = Date.now() - 2 * 365 * 86400000
-    return (this.archive?.conversations ?? []).filter(c =>
+    const source = this.archive?.conversations
+    if (!source) return []
+    const now = Date.now()
+    const selection = this.filter === 'selected' || this.advanced.selection !== 'any' ? this.selected.revision : 0
+    const key = JSON.stringify([this.filter,this.query,this.sort,this.advanced,selection,Math.floor(now/60000)])
+    if (source === this.listSource && key === this.listKey) return this.listCache
+    this.listSource = source; this.listKey = key
+    const cutoff = now - 2 * 365 * 86400000
+    this.sidebarOffset = 0
+    this.listCache = source.filter(c =>
       (this.filter === 'all' || this.filter === c.kind || this.filter === 'selected' && this.selected.has(c.id) ||
         this.filter === 'inactive' && c.lastActivityMs !== undefined && c.lastActivityMs < cutoff) &&
-      matchesAdvanced(c, this.advanced, this.query, this.selected)
+      matchesAdvanced(c, this.advanced, this.query, this.selected,now)
     ).sort((a, b) => compareConversations(a, b, this.sort))
+    return this.listCache
   }
   get current(): ConversationSummary | undefined { return this.filtered[this.cursor] }
   load(archive: DiscordArchive): void {
-    this.archive = archive; this.selected.clear(); this.cursor = 0; this.query = ''; this.filter = 'all'; this.advanced = {...DEFAULT_FILTERS}; this.sort = 'recent'
+    this.archive = archive; this.selected.clear(); this.cursor = 0; this.query = ''; this.filter = 'all'; this.advanced = {...DEFAULT_FILTERS}; this.sort = 'recent'; this.messageSort = 'oldest'
     this.transcript = []; this.transcriptId = undefined; this.transcriptScroll = 0
     this.status = `Loaded ${archive.conversations.length} conversations from ${archive.sourceFile.name}`; this.error = false
   }
@@ -60,17 +86,18 @@ export class Dashboard {
     return Object.entries(this.advanced).filter(([key,value]) => value !== DEFAULT_FILTERS[key as keyof typeof DEFAULT_FILTERS]).length + Number(!!this.query) + Number(this.filter !== 'all')
   }
   resetFilters(): void {
-    this.advanced = {...DEFAULT_FILTERS}; this.query = ''; this.filter = 'all'; this.sort = 'recent'; this.cursor = 0
+    this.advanced = {...DEFAULT_FILTERS}; this.query = ''; this.filter = 'all'; this.sort = 'recent'; this.messageSort = 'oldest'; this.cursor = 0
   }
   private fieldChoices(field: Field): string[] | undefined {
     return field.key === 'server' ? ['', ...new Set(this.archive?.conversations.map(c=>c.serverName).filter((v): v is string => !!v) ?? [])].sort() : field.choices
   }
-  private fieldValue(field: Field): string { return field.key === 'sort' ? this.sort : this.advanced[field.key] }
+  private fieldValue(field: Field): string { return field.key === 'sort' ? this.sort : field.key === 'messageSort' ? this.messageSort : this.advanced[field.key] }
   private changeField(direction: number): Command | undefined {
     const field = FIELDS[this.filterCursor]!, choices = this.fieldChoices(field)
     if (!choices) { this.prompt = 'filter'; this.value = this.fieldValue(field); this.fieldError = ''; return }
     const next = choices[(Math.max(0,choices.indexOf(this.fieldValue(field)))+direction+choices.length)%choices.length]!
     if (field.key === 'sort') this.sort = next as Sort
+    else if (field.key === 'messageSort') { this.messageSort = next as MessageSort; this.transcriptScroll = 0 }
     else {
       this.advanced[field.key] = next
       if (['activity','direct','group','serverKind','unknown','selection'].includes(field.key)) this.filter = 'all'
@@ -97,7 +124,7 @@ export class Dashboard {
     if (event.type === 'key' && event.key === 'ctrl-c') return 'quit'
     if (this.busy) return
     if (event.type === 'paste') {
-      if (this.prompt) this.value += clean(event.text)
+      if (this.prompt) { this.value += clean(event.text); if (this.prompt === 'search') { this.query = this.value; this.cursor = 0; return 'transcript' } }
       return
     }
     if (event.type === 'mouse') {
@@ -120,8 +147,13 @@ export class Dashboard {
         return
       }
       if (event.action !== 'click') {
-        if (event.x > this.split) this.transcriptScroll = Math.max(0, this.transcriptScroll + (event.action === 'down' ? 3 : -3))
-        else this.cursor = Math.max(0, Math.min(this.filtered.length - 1, this.cursor + (event.action === 'down' ? 3 : -3)))
+        if (event.y < this.contentTop || event.y >= this.contentBottom) return
+        if (event.x > this.split) this.transcriptScroll = Math.max(0,this.transcriptScroll+(event.action === 'down' ? 2 : -2))
+        else {
+          const list = this.filtered
+          this.sidebarOffset = Math.max(0,Math.min(Math.max(0,list.length-this.pageSize),this.sidebarOffset+(event.action === 'down' ? 1 : -1)))
+          this.cursor = Math.max(this.sidebarOffset,Math.min(this.cursor,this.sidebarOffset+this.pageSize-1))
+        }
         return 'transcript'
       }
       const hit = this.hits.find(h => event.x >= h.x && event.x < h.x+h.w && event.y >= h.y && event.y < h.y+h.h)
@@ -131,7 +163,7 @@ export class Dashboard {
     }
     const key = event.key
     if (this.prompt) {
-      if (key === 'escape') { this.prompt = undefined; return }
+      if (key === 'escape') { const search = this.prompt === 'search'; this.prompt = undefined; if (search) { this.query = this.searchBefore; this.cursor = 0; return 'transcript' } return }
       if (this.prompt === 'command') {
         if (key === 'down' || key === 'up') { this.commandCursor = Math.max(0,Math.min(this.commandMatches.length-1,this.commandCursor+(key === 'down' ? 1 : -1))); return }
         if (key === 'tab') { const entry = this.commandMatches[this.commandCursor]; if (entry) this.value = '/'+entry.name+' '; return }
@@ -143,7 +175,7 @@ export class Dashboard {
         const prompt = this.prompt
         if (prompt === 'filter') {
           const field = FIELDS[this.filterCursor]!
-          if (field.key === 'sort') return
+          if (field.key === 'sort' || field.key === 'messageSort') return
           const error = validateField(field.key,this.value)
           if (error) { this.fieldError = error; return }
           this.advanced[field.key] = this.value.trim(); this.prompt = undefined; this.cursor = 0; return 'transcript'
@@ -152,6 +184,7 @@ export class Dashboard {
         if (prompt === 'search') { this.query = this.value; this.cursor = 0; return 'transcript' }
         this.submitted = this.value; return prompt === 'open' || prompt === 'export' ? prompt : undefined
       } else if ([...key].length === 1 && key >= ' ') this.value += key
+      if (this.prompt === 'search') { this.query = this.value; this.cursor = 0; return 'transcript' }
       return
     }
     if (this.help) { if (key === '?' || key === 'escape' || key === 'enter') this.help = false; return }
@@ -165,6 +198,7 @@ export class Dashboard {
       if (key === 'enter') {
         const field = FIELDS[this.filterCursor]!, value = choices[this.pickerCursor]!
         if (field.key === 'sort') this.sort = value as Sort
+        else if (field.key === 'messageSort') { this.messageSort = value as MessageSort; this.transcriptScroll = 0 }
         else this.advanced[field.key] = value
         if (['activity','direct','group','serverKind','unknown','selection'].includes(field.key)) this.filter = 'all'
         this.cursor = 0; this.filterPicking = false; return 'transcript'
@@ -196,12 +230,15 @@ export class Dashboard {
     if (key === 't') this.theme = this.theme === 'dark' ? 'light' : 'dark'
     if (key === 'o') { this.prompt = 'open'; this.value = '' }
     if (key === '/') { this.prompt = 'command'; this.value = '/'; this.commandCursor = 0 }
-    if (key === 'ctrl-f') { this.prompt = 'search'; this.value = this.query }
+    if (key === 'ctrl-f') { this.prompt = 'search'; this.value = this.query; this.searchBefore = this.query }
     if (key === 'escape') { this.query = ''; this.cursor = 0; return 'transcript' }
     if (key === 'e' && this.archive) { this.prompt = 'export'; this.value = ''; }
     if (key === 'b') this.stripBlankRows = !this.stripBlankRows
     if (key === 'x') this.exclude = !this.exclude
-    if (key === 's') { this.sort = SORTS[(SORTS.indexOf(this.sort)+1)%SORTS.length]!; this.cursor = 0; return 'transcript' }
+    if (key === 's' || key === 'm') {
+      this.filtersOpen = true; this.filterCursor = FIELDS.findIndex(field=>field.key === (key === 's' ? 'sort' : 'messageSort'))
+      this.filterPicking = true; this.pickerCursor = this.fieldChoices(FIELDS[this.filterCursor]!)!.indexOf(this.fieldValue(FIELDS[this.filterCursor]!)); return
+    }
     if (/^[1-6]$/.test(key)) { this.filter = filters[Number(key)-1]!; this.advanced.activity = 'any'; this.advanced.selection = 'any'; this.advanced.direct = this.advanced.group = this.advanced.serverKind = this.advanced.unknown = 'no'; this.cursor = 0; return 'transcript' }
     if (key === 'tab' || key === 'backtab') this.focus = this.focus === 'chats' ? 'transcript' : 'chats'
     if (key === ' ' && this.current) { const id = this.current.id; if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id); this.cursor = Math.min(this.cursor, Math.max(0, this.filtered.length-1)); return 'transcript' }
@@ -230,43 +267,56 @@ export class Dashboard {
     const title = this.archive?.sourceFile.name.replaceAll('\\','/').split('/').at(-1) ?? 'discord archive'
     c.text(2,1,title,theme.panel,width-25)
     c.text(width-22,1,`${this.selected.size} selected · local`,theme.muted,20)
-    c.text(2,2,`${list.length} / ${count} conversations  ·  ${this.activeFilterCount} filters  ·  ${this.sort}`,theme.muted,width-4)
+    c.text(2,2,`${list.length} / ${count} chats · ${this.advanced.activity === 'any' ? this.filter : this.advanced.activity}${this.query ? ` · search: ${this.query}` : ''} · ${this.activeFilterCount} filters`,theme.muted,width-4)
     this.hits.push({x:2,y:2,w:width-4,h:1,key:'f'})
     let x = 2
     filters.forEach((filter,i)=>{
-      const label = `${i+1} ${filter}`
-      c.text(x,4,label,this.filter===filter ? theme.accent : theme.muted,label.length)
+      const active = filter === 'inactive' ? this.filter === 'inactive' || this.advanced.activity === 'inactive-2y' : this.filter === filter && !(filter === 'all' && this.advanced.activity !== 'any')
+      const label = `${i+1} ${filter === 'direct' ? 'DM' : filter}`
+      c.text(x,4,label,active ? theme.accent : theme.muted,label.length)
       this.hits.push({x,y:4,w:label.length,h:1,key:String(i+1)})
       x += label.length+2
     })
     const left = Math.min(34,Math.floor(width*.34)), tx = left+4, tw = width-tx-3
     this.split = left+1
     const top = 7, bottom = height-8
+    this.contentTop = top; this.contentBottom = bottom
     c.text(2,6,'Conversations',this.focus==='chats' ? theme.panel : theme.muted,left-2)
     c.text(left+1,6,'│',theme.border,1)
     for (let y = 7; y < bottom; y++) c.text(left+1,y,'│',theme.border,1)
     this.pageSize = Math.max(1,Math.floor((bottom-top)/2))
-    const offset = Math.max(0,this.cursor-this.pageSize+1)
+    this.sidebarOffset = Math.max(0,Math.min(this.sidebarOffset,Math.max(0,list.length-this.pageSize)))
+    if (this.cursor < this.sidebarOffset) this.sidebarOffset = this.cursor
+    if (this.cursor >= this.sidebarOffset+this.pageSize) this.sidebarOffset = this.cursor-this.pageSize+1
+    const offset = this.sidebarOffset
     list.slice(offset,offset+this.pageSize).forEach((item,i)=>{
       const y = top+i*2, selected = offset+i === this.cursor, style = selected ? theme.selected : theme.panel
       c.fill(1,y,left-1,2,style)
-      c.text(2,y,`${selected ? '›' : ' '} ${this.selected.has(item.id) ? '✓ ' : ''}${item.displayName}`,style,left-3)
-      c.text(4,y+1,`${item.kind} · ${item.messageCount.toLocaleString()} messages`,{...theme.muted,bg:style.bg},left-5)
+      c.text(2,y,`${selected ? '›' : ' '} ${this.selected.has(item.id) ? '✓ ' : ''}${conversationBadge(item.kind)} │ ${conversationName(item)}`,style,left-3)
+      const messageSearch = this.query.trim() && ['anywhere','messages'].includes(this.advanced.searchScope)
+      const countLabel = messageSearch ? `${matchingMessageCount(item,this.query,this.advanced.matchMode).toLocaleString()} found` : `${item.messageCount.toLocaleString()} msgs`
+      c.text(4,y+1,`${countLabel} · ${item.lastActivityAt?.slice(0,10) ?? 'no date'}`,{...theme.muted,bg:style.bg},left-5)
       this.hits.push({x:1,y,w:left-1,h:2,key:`row:${offset+i}`})
     })
     if (!list.length) c.text(2,top,this.archive ? 'No matching chats' : 'Open an archive with o',theme.muted,left-3)
     const item = this.current
     this.transcriptPage = Math.max(1,bottom-top-3)
     if (item) {
-      c.text(tx,6,item.displayName,{...theme.panel,bold:true},tw)
+      c.text(tx,6,`${conversationBadge(item.kind)} │ ${conversationName(item)}`,{...theme.panel,bold:true},tw)
       c.text(tx,7,`${item.kind} · ${item.messageCount.toLocaleString()} messages · ${item.id}`,theme.muted,tw)
-      const lines: {text:string; meta:boolean}[] = this.transcriptId !== item.id ? [{text:'Loading transcript…',meta:true}] : !this.transcript.length ? [{text:'No exported messages.',meta:true}] : this.transcript.flatMap(message=>[
-        {text:`${message.author}  ·  ${message.timestamp ?? 'Unknown date'}`,meta:true},
-        ...message.content.split(/\r?\n/).flatMap(line=>wrap(line || (message.attachmentCount ? `[${message.attachmentCount} attachments]` : '[blank message]'),tw)).map(text=>({text,meta:false})),
-        {text:'',meta:false},
-      ])
-      this.transcriptScroll = Math.max(0,Math.min(this.transcriptScroll,Math.max(0,lines.length-this.transcriptPage)))
-      lines.slice(this.transcriptScroll,this.transcriptScroll+this.transcriptPage).forEach((line,i)=>c.text(tx,top+2+i,line.text,line.meta ? theme.muted : theme.panel,tw))
+      if (this.transcriptId !== item.id) c.text(tx,top+2,'Loading transcript…',theme.muted,tw)
+      else if (!this.transcript.length) c.text(tx,top+2,'No exported messages.',theme.muted,tw)
+      else {
+        const messageQuery = this.advanced.searchScope === 'anywhere' || this.advanced.searchScope === 'messages' ? this.query : ''
+        const page = this.viewport.page(this.transcript,tw,this.transcriptScroll,this.transcriptPage,messageQuery,this.advanced.matchMode,this.messageSort)
+        this.transcriptScroll = page.offset
+        if (messageQuery.trim()) {
+          c.fill(tx,7,tw,1,theme.panel)
+          c.text(tx,7,`${this.viewport.matchingMessageCount} matching messages / ${this.transcript.length}`,theme.muted,tw)
+          if (!page.lines.length) c.text(tx,top+2,'No messages match this search.',theme.muted,tw)
+        }
+        page.lines.forEach((line,i)=>c.text(tx,top+2+i,line.text,line.meta ? theme.muted : theme.panel,tw))
+      }
     } else if (!this.archive) {
       c.text(tx,8,'Discord archive workbench',{...theme.panel,bold:true},tw)
       c.text(tx,10,'Browse your history. Keep what matters.',theme.muted,tw)
@@ -287,7 +337,7 @@ export class Dashboard {
     } else {
       c.text(3,height-4,'❯ Type / for commands',{...theme.muted,bg:theme.selected.bg},width-6)
     }
-    c.text(2,height-1,this.prompt ? 'Enter submit · Esc cancel' : 'f filters  ·  Ctrl+F search  ·  Space select  ·  e export  ·  ? help',theme.muted,width-4)
+    c.text(2,height-1,this.prompt ? 'Enter submit · Esc cancel' : 'f filters · s chat order · m message order · Ctrl+F search · ? help',theme.muted,width-4)
     if (this.prompt === 'command') {
       const entries = this.commandMatches
       const visible = Math.min(7,entries.length), start = Math.max(0,this.commandCursor-visible+1)
@@ -353,7 +403,7 @@ export class Dashboard {
         'Space / a / n Toggle / select visible / clear selection',
         'e             Export selected chats',
         'x / b         Keep or exclude selected / strip blank rows',
-        's             Cycle eight sort modes',
+        's / m         Choose chat / message order',
         't / o         Switch theme / open another archive',
         'q             Quit',
         '',

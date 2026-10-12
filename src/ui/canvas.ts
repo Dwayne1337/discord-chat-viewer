@@ -5,7 +5,7 @@ export function clean(value: string): string {
 }
 
 const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
-function graphemes(value: string): string[] { return [...segmenter.segment(value)].map(item => item.segment); }
+function graphemes(value: string): string[] { return /^[\x20-\x7e]*$/.test(value) ? value.split("") : [...segmenter.segment(value)].map(item => item.segment); }
 
 export function cellWidth(char: string): number {
   if (char.includes("\u200d") || char.includes("\ufe0f") || /\p{Regional_Indicator}/u.test(char)) return 2;
@@ -17,7 +17,8 @@ export function cellWidth(char: string): number {
     n >= 0x1f300 && n <= 0x1faff || n >= 0x20000) ? 2 : 1;
 }
 export function textWidth(value: string): number {
-  return graphemes(clean(value)).reduce((n, c) => n + cellWidth(c), 0);
+  const text = clean(value);
+  return /^[\x20-\x7e]*$/.test(text) ? text.length : graphemes(text).reduce((n, c) => n + cellWidth(c), 0);
 }
 export function fit(value: string, width: number): string {
   const chars = graphemes(clean(value));

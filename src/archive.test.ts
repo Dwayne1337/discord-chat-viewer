@@ -3,7 +3,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter, BlobReader } from '@zip.js/zip.js'
-import { readArchive, saveArchive } from './archive.js'
+import { readArchive, saveArchive, localPath } from './archive.js'
 import { loadConversationTranscript } from './lib/discordArchive.js'
 
 async function fixture(path: string) {
@@ -34,6 +34,7 @@ test('archive import, exact IDs, slim selection, blank stripping and safe exclus
     expect(old.messageCount).toBe(2)
     expect(old.blankMessageCount).toBe(1)
     const transcript = await loadConversationTranscript(archive.sourceFile,'c123')
+    expect(old.messageContents).toEqual(transcript.map(m=>m.content.toLowerCase()))
     expect(transcript[0]!.id).toBe('557200000000000784')
     await saveArchive(archive,new Set(['c123']),{mode:'selected-only',stripBlankRows:true},output)
     const reader = new ZipReader(new BlobReader(Bun.file(output)), {useWebWorkers:false})
@@ -65,4 +66,15 @@ test('archive import, exact IDs, slim selection, blank stripping and safe exclus
     expect(await result.exited).toBe(0)
     expect((await readArchive(join(dir,'inactive.zip'))).conversations.map(c=>c.id)).toEqual(['c123'])
   } finally { await rm(dir,{recursive:true}) }
+})
+
+
+test('pasted paths accept shell-escaped spaces, quotes and file URLs without shell execution',()=>{
+  expect(localPath(String.raw`/Users/dwayne/Desktop/Discord\ Data\ Export.zip`)).toBe('/Users/dwayne/Desktop/Discord Data Export.zip')
+  expect(localPath('"/tmp/Discord Data Export.zip"')).toBe('/tmp/Discord Data Export.zip')
+  expect(localPath("'/tmp/Discord Data Export.zip'")).toBe('/tmp/Discord Data Export.zip')
+  expect(localPath('file:///tmp/Discord%20Data%20Export.zip')).toBe('/tmp/Discord Data Export.zip')
+  expect(localPath(String.raw`/tmp/archive\ \(copy\).zip`)).toBe('/tmp/archive (copy).zip')
+  expect(localPath('/tmp/$(touch pwned).zip')).toBe('/tmp/$(touch pwned).zip')
+  expect(()=>localPath('""')).toThrow('Enter a file path.')
 })

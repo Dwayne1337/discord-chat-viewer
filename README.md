@@ -13,13 +13,13 @@ bun start ~/Downloads/package.zip
 bun run demo
 ```
 
-The dashboard needs an interactive terminal of at least 72 columns × 22 rows. The demo uses fictional conversations and does not write exports.
+The dashboard needs an interactive terminal of at least 72 columns × 22 rows. The demo uses fictional conversations and does not write exports. Its transcripts use the same dates as the conversation summaries, so inactive chats contain only old messages.
 
 ## Controls
 
 | Key | Action |
 | --- | --- |
-| `o` | Open a zip by path; supports quoted paths and `~/` |
+| `o` | Open a zip by path; supports quoted paths, shell-escaped spaces, file URLs and `~/` |
 | `↑` / `↓`, `j` / `k` | Move in the focused panel |
 | `Tab` | Switch between conversations and transcript |
 | `Page Up` / `Page Down`, `Home` / `End` | Navigate longer lists |
@@ -27,11 +27,12 @@ The dashboard needs an interactive terminal of at least 72 columns × 22 rows. T
 | `f` | Open all advanced filters; arrows navigate/change, Enter edits, Esc closes |
 | `r` | Reset all filters and search |
 | `/` | Open the command palette; arrows choose, Tab completes, Enter runs |
-| `Ctrl+F` | Search names, participants, IDs and indexed message text |
+| `Ctrl+F` | Search names, participants, IDs and indexed message text as you type; Enter keeps it, Esc restores the previous search |
 | `Esc` | Cancel a prompt or clear search |
 | `Space` | Toggle the current conversation’s selection |
 | `a` / `n` | Select all visible conversations / clear selection |
-| `s` | Cycle all eight sort modes |
+| `s` | Choose chat order: newest/oldest activity, A–Z/Z–A, message count and other counts |
+| `m` | Choose message order: oldest/newest first or message text A–Z/Z–A |
 | `e` | Export; enter a path or leave empty for a file beside the source |
 | `x` | Keep selected conversations / exclude selected conversations |
 | `b` | Toggle removal of blank message rows |
@@ -39,15 +40,17 @@ The dashboard needs an interactive terminal of at least 72 columns × 22 rows. T
 | `?` | Open the keyboard guide |
 | `q` / `Ctrl+C` | Exit |
 
-Click conversation rows and filter tabs; scroll with the mouse wheel. Set `NO_COLOR=1` to disable colors. While an import or export runs, wait for it to finish before exiting from the dashboard.
+Direct messages appear as `DM │ Name`, group chats as `GC │ Name`, and server channels as `# │ Name`. Click conversation rows and filter tabs; scroll the sidebar one row at a time with the mouse wheel. Set `NO_COLOR=1` to disable colors. While an import or export runs, wait for it to finish before exiting from the dashboard.
 
 ## Advanced filters
 
 Press `f`, run `/filters`, or click the filter count in the header. Use up/down to choose a field and left/right to cycle options. Press Enter to open a choice picker or edit dates and numeric limits, then Enter to apply; an empty value removes the limit. Filters apply immediately and can be combined. Press `r` to reset or Esc to return to the transcript.
 
-The command palette also supports `/open <path>`, `/search <text>`, `/inactive`, `/selected`, `/select-all`, `/select-none`, `/export <path>`, `/reset`, `/sort`, `/theme`, `/help` and `/quit`. Open, search and export use the bottom prompt, so they do not cover the transcript.
+For Anywhere or Message text search, the transcript shows only messages whose content matches the query, with a matching-message count. Clearing the query restores the full transcript. Name, participant, server and ID scopes filter conversations while keeping their transcripts complete. Search affects the view; package exports still operate on selected conversations.
 
-The panel includes activity presets (active 30 days, 90 days, 1 year, inactive 2 years+, and unknown timestamp), inclusive last-activity before/after dates, search scope and match mode, multiple chat kinds, exact server name, minimum/maximum messages, participants and files, blank rows, attachments in the latest snippets, selected/unselected chats, and eight sort modes.
+The command palette also supports `/open <path>`, `/search <text>`, `/inactive`, `/selected`, `/select-all`, `/select-none`, `/export <path>`, `/reset`, `/sort`, `/message-sort`, `/theme`, `/help` and `/quit`. Open, search and export use the bottom prompt, so they do not cover the transcript.
+
+The panel includes activity presets (active 30 days, 90 days, 1 year, inactive 2 years+, and unknown timestamp), inclusive last-activity before/after dates, search scope and match mode, multiple chat kinds, exact server name, minimum/maximum messages, participants and files, blank rows, attachments in the latest snippets, selected/unselected chats, chat sorting and message sorting.
 
 The inactive preset matches chats whose **latest exported message** is older than two years; it does not pick individual old messages from an otherwise active chat. To export these chats, press `5`, then `a` to select the visible results, then `e`. Quick tabs reset the advanced kind/activity/selection settings; other advanced limits stay applied. Use `r` first for a fresh filter.
 
@@ -57,7 +60,7 @@ Exports create a new zip and refuse to overwrite any existing file, including th
 
 Slim exports retain Account, selected Messages, server metadata and the package README. They omit bulk Activity/ads data and server media. Channel index keys remain bare snowflakes, and numeric message IDs are quoted as strings to preserve all 64 bits for package-based purge tools. Blank-row removal is optional.
 
-Everything is processed on-device. The app does not authenticate with Discord or delete live messages. Inactivity refers to the messages present in the exported package, with a year defined as 365 days. Conversations without timestamps are excluded from the inactive filter. Message search indexes up to 30,000 characters per conversation; transcripts show the full parsed JSON message history. ZIP input and exported ZIP output require memory proportional to parsed data and the resulting archive.
+Everything is processed on-device. The app does not authenticate with Discord or delete live messages. Inactivity refers to the messages present in the exported package, with a year defined as 365 days. Conversations without timestamps are excluded from the inactive filter. Message search checks the full message text; the sidebar shows matching message counts while searching. ZIP input and exported ZIP output require memory proportional to parsed data and the resulting archive.
 
 ## Scriptable commands
 
@@ -77,4 +80,4 @@ bun run typecheck
 bun test
 ```
 
-`src/lib/discordArchive.ts` handles archive parsing, transcripts and packaging. `src/archive.ts` handles filesystem access and exclusive output creation. `src/ui/` contains the terminal canvas, input parser, command palette, filters and dashboard state. The renderer coalesces rapid changes and paints only changed rows in a synchronized terminal update to reduce flicker. `src/cli.ts` launches the UI and scriptable commands. The former web app, generated web build, assets and duplicate filtering script have been removed.
+`src/lib/discordArchive.ts` handles archive parsing, transcripts and packaging. `src/archive.ts` handles filesystem access and exclusive output creation. `src/ui/` contains the terminal canvas, input parser, command palette, filters and dashboard state. The renderer caches filtered lists, lays out only transcript lines reached by the viewport, coalesces rapid changes and paints only changed rows. Transcript loading waits 100 ms for navigation to settle, serializes archive reads and caches recent chats. This avoids starting a ZIP read for every row passed while scrolling. `src/cli.ts` launches the UI and scriptable commands. The former web app, generated web build, assets and duplicate filtering script have been removed.
