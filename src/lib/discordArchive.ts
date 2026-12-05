@@ -1,4 +1,5 @@
 import {
+  configure,
   BlobReader,
   BlobWriter,
   TextReader,
@@ -11,6 +12,10 @@ import {
   type FileEntry,
   type ZipWriterAddDataOptions,
 } from '@zip.js/zip.js'
+
+// Pass-through export runs a reader and writer codec together. A single-slot
+// pool deadlocks their stream bridge; two slots also bound high-core hosts.
+configure({ maxWorkers: 2 })
 
 export type ConversationKind = 'direct' | 'group' | 'server' | 'unknown'
 export type ExportMode = 'selected-only' | 'exclude-selected'

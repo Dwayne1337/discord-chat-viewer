@@ -23,3 +23,4 @@ steps:
       - timeout 60s bun run lint --threads=2
       - timeout 60s bun run build
       - timeout 120s bun test --timeout 15000
+      - timeout 45s bun run test:single-core
