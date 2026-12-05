@@ -35,6 +35,17 @@ if mode == 'generate':
                     # All byte values, NULs, and non-UTF8 data on both copy paths.
                     payload = (bytes(range(256)) * (size//256+1))[:size]
                     z.writestr(nested + f'Messages/c1/{method}-{size}.bin', payload, compress_type=method)
+    cutoff = 1793061000000 - 730*86400000
+    with zipfile.ZipFile(root/'clock.zip', 'w') as z:
+        z.writestr('Messages/index.json', json.dumps({'10':'before','11':'equal','12':'after'}))
+        for channel, delta in ((10,-1),(11,0),(12,1)):
+            z.writestr(f'Messages/c{channel}/messages.json', json.dumps([{'ID':str(channel),'timestamp':cutoff+delta,'Contents':'boundary'}]))
+elif mode == 'verify-clock':
+    for zone in ('UTC','Europe-Berlin'):
+        with zipfile.ZipFile(root/(zone+'.zip')) as z:
+            assert set(z.namelist()) == {'Messages/index.json','Messages/c10/messages.json'}
+            assert json.loads(z.read('Messages/index.json')) == {'10':'before'}
+    print('CLI strict inactivity boundary passed in both timezones')
 elif mode == 'verify':
     for name in ('flat', 'nested'):
         prefix = 'package/' if name == 'nested' else ''

@@ -1,38 +1,25 @@
-# Woodpecker 3.19: PRs validate work branches; pushes validate main after merge.
-# Serial steps share only the disposable checkout, with no services or secrets.
+# Woodpecker 3.19: serial, secret-free, offline fixture checks.
 when:
   - event: pull_request
   - event: push
     branch: main
 
+clone:
+  - name: clone
+    image: quay.io/woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
+
 steps:
-  - name: dependencies
-    image: oven/bun:1.4.4-debian
-    environment:
-      GOMAXPROCS: '2'
-    commands:
-      - bun --version
-      - timeout 120s bun install --frozen-lockfile
-
-  - name: lint
-    image: oven/bun:1.4.4-debian
-    environment:
-      GOMAXPROCS: '2'
-    commands:
-      - timeout 60s bun run lint --threads=2
-
-  - name: build
-    image: oven/bun:1.4.4-debian
-    commands:
-      - timeout 60s bun run build
-
-  - name: archive-dashboard-tests
-    image: oven/bun:1.4.4-debian
+  - name: archive-dashboard-checks
+    image: mirror.gcr.io/oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
     environment:
       TZ: UTC
       NO_COLOR: '1'
       GOMAXPROCS: '2'
     commands:
-      # Includes ZIP generation, exact snowflake IDs, safe export, filters,
-      # bounded dashboard rendering, and bundle/CLI smoke checks.
+      # Python stdlib supplies an independent ZIP oracle and real PTY driver.
+      - timeout 120s sh -ec 'apt-get update -qq && apt-get install -y --no-install-recommends python3'
+      - bun --version
+      - timeout 120s bun install --frozen-lockfile
+      - timeout 60s bun run lint --threads=2
+      - timeout 60s bun run build
       - timeout 120s bun test --timeout 15000

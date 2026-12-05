@@ -5,3 +5,6 @@ dist/
 # Discord exports contain personal data; keep them out of Git.
 *.zip
 *.zip.part
+
+# Python ZIP oracle / terminal smoke helpers.
+__pycache__/

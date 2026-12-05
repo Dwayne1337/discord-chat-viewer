@@ -89,22 +89,28 @@ check; Oxlint checks correctness and promise handling across the source and test
 
 ## Continuous integration
 
-The Woodpecker 3.19 workflow in `.woodpecker.yaml` uses Bun 1.4.4 on Debian
-and frozen `bun.lock` installs. It runs on pull requests and pushes to `main`;
-work-branch pushes use their PR run to avoid duplicate checks. Steps run serially:
-type-aware lint (two threads), the existing compiler-only `build` command, and
-all tests. Installation has a 120-second limit, lint/build 60 seconds each, and
-tests 120 seconds total with a 15-second per-test timeout.
+The Woodpecker 3.19 workflow uses mirrored Bun 1.4.4 Debian and an explicitly
+pinned trusted Quay clone plugin. It installs Python 3 for independent standard
+library ZIP and PTY checks, then runs a frozen Bun install, type-aware lint with
+two threads, compiler checks, and all tests serially. PRs and main pushes run the
+same checks. Installation and tests are bounded to 120 seconds; lint/build to 60.
 
-Tests create small fictional ZIPs under the system temporary directory and
-remove them afterward. They cover parsing, exact 64-bit IDs, safe slim exports,
-filters, dashboard state/rendering, and a Bun-bundled CLI's `inspect`, `inactive`
-and invalid-argument paths. The transcript viewport test uses 100,000 synthetic
-rows to verify bounded layout work. No Discord account, personal archive, TTY,
-network service, credentials, Docker socket or privileged container is needed.
-The workflow only validates code; repository activation is configured separately.
+Generated fictional archives cover flat and nested package roots, numeric and
+object recipients, self exclusion, group/server chats, split transcripts,
+attachments, metadata aliases, and exact snowflakes. Malformed JSON is ignored
+on import and preserved on export. Python independently checks ZIP inventory,
+CRC and SHA-256 for stored/deflated binary files at 4 MiB minus one, exactly
+4 MiB, and 4 MiB plus one. Slim exports omit bulk data inside nested roots too.
 
-Reproduce the checks with Bun 1.4.4:
+A bundled CLI runs in a real disposable PTY: select, export, resize, quit and
+SIGTERM must restore terminal flags and escape modes. Output barriers drive the
+interaction. UTC and Europe/Berlin subprocesses check zone-free Discord UTC
+parsing and inclusive local dates at both DST transitions. Loader tests use
+controlled promises/timers for debounce, failure/retry, cancellation, disposal,
+archive switches, LRU and row-budget eviction. No account, personal archive,
+network service, credentials, Docker socket or privileged job is needed.
+
+Reproduce with Bun 1.4.4 and Python 3 on Linux or macOS:
 
 ```sh
 bun install --frozen-lockfile
@@ -112,4 +118,6 @@ bun run lint --threads=2
 bun run build
 TZ=UTC NO_COLOR=1 bun test --timeout 15000
 woodpecker-cli lint --strict .woodpecker.yaml
+# Optional: reproduce all checks in disposable Linux Docker (read-only checkout).
+sh scripts/check-linux.sh
 ```
