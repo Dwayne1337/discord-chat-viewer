@@ -86,3 +86,30 @@ bun test
 Linting uses Oxlint with `oxlint-tsgolint` and type-aware checking enabled. Run
 `bun run lint:fix` for safe automatic fixes. TypeScript remains the compiler
 check; Oxlint checks correctness and promise handling across the source and tests.
+
+## Continuous integration
+
+The Woodpecker 3.19 workflow in `.woodpecker.yaml` uses Bun 1.4.4 on Debian
+and frozen `bun.lock` installs. It runs on pull requests and pushes to `main`;
+work-branch pushes use their PR run to avoid duplicate checks. Steps run serially:
+type-aware lint (two threads), the existing compiler-only `build` command, and
+all tests. Installation has a 120-second limit, lint/build 60 seconds each, and
+tests 120 seconds total with a 15-second per-test timeout.
+
+Tests create small fictional ZIPs under the system temporary directory and
+remove them afterward. They cover parsing, exact 64-bit IDs, safe slim exports,
+filters, dashboard state/rendering, and a Bun-bundled CLI's `inspect`, `inactive`
+and invalid-argument paths. The transcript viewport test uses 100,000 synthetic
+rows to verify bounded layout work. No Discord account, personal archive, TTY,
+network service, credentials, Docker socket or privileged container is needed.
+The workflow only validates code; repository activation is configured separately.
+
+Reproduce the checks with Bun 1.4.4:
+
+```sh
+bun install --frozen-lockfile
+bun run lint --threads=2
+bun run build
+TZ=UTC NO_COLOR=1 bun test --timeout 15000
+woodpecker-cli lint --strict .woodpecker.yaml
+```

@@ -1,0 +1,38 @@
+# Woodpecker 3.19: PRs validate work branches; pushes validate main after merge.
+# Serial steps share only the disposable checkout, with no services or secrets.
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+
+steps:
+  - name: dependencies
+    image: oven/bun:1.4.4-debian
+    environment:
+      GOMAXPROCS: '2'
+    commands:
+      - bun --version
+      - timeout 120s bun install --frozen-lockfile
+
+  - name: lint
+    image: oven/bun:1.4.4-debian
+    environment:
+      GOMAXPROCS: '2'
+    commands:
+      - timeout 60s bun run lint --threads=2
+
+  - name: build
+    image: oven/bun:1.4.4-debian
+    commands:
+      - timeout 60s bun run build
+
+  - name: archive-dashboard-tests
+    image: oven/bun:1.4.4-debian
+    environment:
+      TZ: UTC
+      NO_COLOR: '1'
+      GOMAXPROCS: '2'
+    commands:
+      # Includes ZIP generation, exact snowflake IDs, safe export, filters,
+      # bounded dashboard rendering, and bundle/CLI smoke checks.
+      - timeout 120s bun test --timeout 15000
