@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 
 export function clean(value: string): string {
+  // oxlint-disable-next-line no-control-regex -- Parse or sanitize terminal control sequences intentionally.
   return stripVTControlCharacters(value).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 }
 

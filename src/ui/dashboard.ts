@@ -9,6 +9,7 @@ import type { DiscordArchive, ConversationSummary, ArchiveProgress, TranscriptEn
 type Filter = 'all' | 'direct' | 'group' | 'server' | 'inactive' | 'selected'
 export type Command = 'quit' | 'open' | 'export' | 'transcript'
 type Hit = { x: number; y: number; w: number; h: number; key: string }
+const promptSegmenter = new Intl.Segmenter('en', { granularity: 'grapheme' })
 const filters: Filter[] = ['all', 'direct', 'group', 'server', 'inactive', 'selected']
 class Selection extends Set<string> {
   revision = 0
@@ -170,7 +171,7 @@ export class Dashboard {
         if (key === 'enter') return this.runCommand()
         this.commandCursor = 0
       }
-      if (key === 'backspace') this.value = [...this.value].slice(0, -1).join('')
+      if (key === 'backspace') this.value = Array.from(promptSegmenter.segment(this.value), item => item.segment).slice(0, -1).join('')
       else if (key === 'enter') {
         const prompt = this.prompt
         if (prompt === 'filter') {
@@ -183,7 +184,7 @@ export class Dashboard {
         this.prompt = undefined
         if (prompt === 'search') { this.query = this.value; this.cursor = 0; return 'transcript' }
         this.submitted = this.value; return prompt === 'open' || prompt === 'export' ? prompt : undefined
-      } else if ([...key].length === 1 && key >= ' ') this.value += key
+      } else if (Array.from(key).length === 1 && key >= ' ') this.value += key
       if (this.prompt === 'search') { this.query = this.value; this.cursor = 0; return 'transcript' }
       return
     }

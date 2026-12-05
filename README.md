@@ -77,7 +77,12 @@ bun start --help
 
 ```sh
 bun run typecheck
+bun run lint
 bun test
 ```
 
 `src/lib/discordArchive.ts` handles archive parsing, transcripts and packaging. `src/archive.ts` handles filesystem access and exclusive output creation. `src/ui/` contains the terminal canvas, input parser, command palette, filters and dashboard state. The renderer caches filtered lists, lays out only transcript lines reached by the viewport, coalesces rapid changes and paints only changed rows. Transcript loading waits 100 ms for navigation to settle, serializes archive reads and caches recent chats. This avoids starting a ZIP read for every row passed while scrolling. `src/cli.ts` launches the UI and scriptable commands. The former web app, generated web build, assets and duplicate filtering script have been removed.
+
+Linting uses Oxlint with `oxlint-tsgolint` and type-aware checking enabled. Run
+`bun run lint:fix` for safe automatic fixes. TypeScript remains the compiler
+check; Oxlint checks correctness and promise handling across the source and tests.

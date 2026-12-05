@@ -20,8 +20,10 @@ export class InputParser {
         continue;
       }
       if (this.buffer.startsWith("\x1b[<")) {
+        // oxlint-disable-next-line no-control-regex -- Parse or sanitize terminal control sequences intentionally.
         const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(this.buffer);
         if (!mouse) {
+          // oxlint-disable-next-line no-control-regex -- Parse or sanitize terminal control sequences intentionally.
           if (/^\x1b\[<[\d;]*$/.test(this.buffer)) return;
           this.buffer = this.buffer.slice(3); continue;
         }
@@ -35,6 +37,7 @@ export class InputParser {
       }
       if (this.buffer[0] === "\x1b") {
         const keys: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", "5~": "pageup", "6~": "pagedown", Z: "backtab" };
+        // oxlint-disable-next-line no-control-regex -- Parse or sanitize terminal control sequences intentionally.
         const escape = /^\x1b(?:\[([0-9;]*[A-Za-z~])|O([ABCDHF]))/.exec(this.buffer);
         if (escape) {
           const code = escape[1] ?? escape[2]!;
@@ -42,6 +45,7 @@ export class InputParser {
           if (key) this.emit({ type: "key", key });
           this.buffer = this.buffer.slice(escape[0].length); continue;
         }
+        // oxlint-disable-next-line no-control-regex -- Parse or sanitize terminal control sequences intentionally.
         if (this.buffer.length === 1 || /^\x1b(?:\[[0-9;]*|O?)$/.test(this.buffer)) return;
         this.buffer = this.buffer.slice(1);
         this.emit({ type: "key", key: "escape" });
