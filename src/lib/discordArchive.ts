@@ -1,4 +1,5 @@
 import {
+  configure,
   BlobReader,
   BlobWriter,
   TextReader,
@@ -11,6 +12,10 @@ import {
   type FileEntry,
   type ZipWriterAddDataOptions,
 } from '@zip.js/zip.js'
+
+// Pass-through export runs a reader and writer codec together. A single-slot
+// pool deadlocks their stream bridge; two slots also bound high-core hosts.
+configure({ maxWorkers: 2 })
 
 export type ConversationKind = 'direct' | 'group' | 'server' | 'unknown'
 export type ExportMode = 'selected-only' | 'exclude-selected'
@@ -379,10 +384,13 @@ export async function exportDiscordArchive(
     const fileEntries = entries
       .filter(isFileEntry)
       .filter((entry) => !isIgnoredEntry(entry.filename))
+    const rootParts = (archive.indexEntryPath ?? archive.conversations[0]?.folderPath ?? '').split('/')
+    const messagesRoot = rootParts.findIndex(part => part.toLowerCase() === 'messages')
+    const packageRoot = messagesRoot > 0 ? rootParts.slice(0,messagesRoot).join('/') + '/' : ''
     const keptEntries = fileEntries.filter((entry) => {
       const normalizedPath = normalizePath(entry.filename)
 
-      if (slim && shouldOmitFromSlimExport(normalizedPath)) {
+      if (slim && shouldOmitFromSlimExport(packageRoot && normalizedPath.startsWith(packageRoot) ? normalizedPath.slice(packageRoot.length) : normalizedPath)) {
         return false
       }
 
@@ -1192,6 +1200,7 @@ function extractConversationMetadata(
     /^c\d+$/i.test(shortName)
 
   if (nameIsBareId) {
+    if (kind === 'server') shortName = resolveLookupChannelName(lookupId, lookups) ?? shortName
     if (kind === 'direct' && participants[0]) {
       shortName = participants[0]
     } else if (kind === 'group' && participants.length > 0) {
@@ -1299,11 +1308,11 @@ function resolveConversationKind(
     return 'server'
   }
 
-  if (explicitType.includes('group')) {
+  if (explicitType === '3' || explicitType.includes('group')) {
     return 'group'
   }
 
-  if (explicitType.includes('dm')) {
+  if (explicitType === '1' || explicitType.includes('dm')) {
     return participants.length > 1 ? 'group' : 'direct'
   }
 
@@ -1870,6 +1879,8 @@ function resolveParticipantLabel(
   value: unknown,
   lookups?: ImportLookups,
 ): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) value = String(value)
+
   if (typeof value === 'string' && value.trim()) {
     if (lookups?.selfUserId && value === lookups.selfUserId) {
       return undefined

@@ -64,24 +64,24 @@ type Request = {file:File; id:string; done:(rows:TranscriptEntry[])=>void; fail:
 /** Debounce navigation, serialize ZIP reads, and retain a bounded cache of recent chats. */
 export class TranscriptLoader {
   private desired?: Request
-  private timer?: ReturnType<typeof setTimeout>
+  private cancelTimer?: () => void
   private running = false
   private disposed = false
   private cache = new Map<string,TranscriptEntry[]>()
   private file?: File
-  constructor(private readonly load:(file:File,id:string)=>Promise<TranscriptEntry[]>,private readonly delay = 100) {}
+  constructor(private readonly load:(file:File,id:string)=>Promise<TranscriptEntry[]>,private readonly delay = 100, private readonly scheduleTimer = (run:()=>void,delay:number): (()=>void) => { const timer = setTimeout(run,delay); return ()=>clearTimeout(timer) }) {}
   request(file:File,id:string,done:Request['done'],fail:Request['fail']): void {
     if (this.disposed) return
     if (file !== this.file) { this.file = file; this.cache.clear() }
     this.desired = {file,id,done,fail}
-    clearTimeout(this.timer)
+    this.cancelTimer?.()
     const cached = this.cache.get(id)
     if (cached) { this.cache.delete(id); this.cache.set(id,cached); done(cached); return }
     if (!this.running) this.schedule()
   }
-  cancel(): void { this.desired = undefined; clearTimeout(this.timer) }
+  cancel(): void { this.desired = undefined; this.cancelTimer?.() }
   dispose(): void { this.cancel(); this.disposed = true; this.cache.clear() }
-  private schedule(): void { this.timer = setTimeout(()=>void this.run(),this.delay) }
+  private schedule(): void { this.cancelTimer = this.scheduleTimer(()=>void this.run(),this.delay) }
   private async run(): Promise<void> {
     const request = this.desired
     if (!request || this.disposed) return

@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter, BlobReader } from '@zip.js/zip.js'
 import { readArchive, saveArchive, localPath } from './archive.js'
 import { loadConversationTranscript } from './lib/discordArchive.js'
+import { Dashboard } from './ui/dashboard.js'
+import { textWidth } from './ui/canvas.js'
 
 async function fixture(path: string) {
   const writer = new ZipWriter(new BlobWriter(), {useWebWorkers:false})
@@ -13,7 +15,7 @@ async function fixture(path: string) {
     'Messages/c123/channel.json': '{"id":123,"type":1,"name":"Old friend"}',
     'Messages/c123/messages.json': '[{"ID":557200000000000784,"Timestamp":"2020-01-01 12:00:00","Contents":"hello"},{"ID":557200000000000785,"Timestamp":"2020-01-01 13:00:00","Contents":""}]',
     'Messages/c456/channel.json': '{"id":456,"type":1,"name":"New friend"}',
-    'Messages/c456/messages.json': '[{"ID":557200000000000786,"Timestamp":"2026-10-01 12:00:00","Contents":"recent"}]',
+    'Messages/c456/messages.json': `[{"ID":557200000000000786,"Timestamp":"${new Date().toISOString()}","Contents":"recent"}]`,
     'Messages/c789/messages.json': '[{"ID":557200000000000787,"Contents":"no date"}]',
     'Account/user.json': '{"id":999}',
     'Activity/analytics.json': '{"bulk":"omit"}',
@@ -80,4 +82,53 @@ test('pasted paths accept shell-escaped spaces, quotes and file URLs without she
   expect(localPath(String.raw`/tmp/archive\ \(copy\).zip`)).toBe('/tmp/archive (copy).zip')
   expect(localPath('/tmp/$(touch pwned).zip')).toBe('/tmp/$(touch pwned).zip')
   expect(()=>localPath('""')).toThrow('Enter a file path.')
+})
+
+
+test('generated archive drives dashboard filters and the bundled noninteractive CLI', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'discord-workbench-ci-'))
+  try {
+    const input = join(dir, 'fictional archive.zip')
+    await fixture(input)
+    const archive = await readArchive(input)
+    const dashboard = new Dashboard()
+    dashboard.load(archive)
+    dashboard.input({type:'key', key:'ctrl-f'})
+    dashboard.input({type:'paste', text:'hello'})
+    dashboard.input({type:'key', key:'enter'})
+    expect(dashboard.filtered.map(chat => chat.id)).toEqual(['c123'])
+    dashboard.input({type:'key', key:'a'})
+    expect([...dashboard.selected]).toEqual(['c123'])
+    dashboard.transcriptId = 'c123'
+    dashboard.transcript = await loadConversationTranscript(archive.sourceFile, 'c123')
+    const frame = dashboard.render(100, 30, false)
+    expect(frame).toContain('hello')
+    expect(frame).toContain('1 matching messages / 2')
+    expect(frame.split('\n')).toHaveLength(30)
+    for (const row of frame.split('\n')) expect(textWidth(row)).toBe(100)
+    dashboard.input({type:'key', key:'escape'})
+    expect(dashboard.filtered).toHaveLength(3)
+    dashboard.input({type:'key', key:'5'})
+    expect(dashboard.filtered.map(chat => chat.id)).toEqual(['c123'])
+
+    const build = await Bun.build({entrypoints:['src/cli.ts'], target:'bun', outdir:join(dir, 'build')})
+    expect(build.success).toBe(true)
+    if (!build.success) throw new Error(build.logs.map(log => log.message).join('\n'))
+    const cli = build.outputs[0]!.path
+    const inspect = Bun.spawnSync([process.execPath, cli, 'inspect', input])
+    expect(inspect.stderr.toString()).toBe('')
+    expect(inspect.exitCode).toBe(0)
+    expect(JSON.parse(inspect.stdout.toString())).toMatchObject({conversations:3, messages:4, blankRows:1})
+    const output = join(dir, 'inactive.zip')
+    const inactive = Bun.spawnSync([process.execPath, cli, 'inactive', input, output, '--years=2'])
+    expect(inactive.stderr.toString()).toBe('')
+    expect(inactive.exitCode).toBe(0)
+    expect((await readArchive(output)).conversations.map(chat => chat.id)).toEqual(['c123'])
+    const invalid = Bun.spawnSync([process.execPath, cli, 'inactive', input, join(dir, 'invalid.zip'), '--years=0'])
+    expect(invalid.exitCode).toBe(1)
+    expect(invalid.stderr.toString()).toContain('--years must be a positive number.')
+    expect(await Bun.file(join(dir, 'invalid.zip')).exists()).toBe(false)
+  } finally {
+    await rm(dir, {recursive:true, force:true})
+  }
 })

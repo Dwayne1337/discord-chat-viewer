@@ -13,7 +13,8 @@
     "test": "bun test",
     "filter-inactive": "bun src/cli.ts inactive",
     "lint": "oxlint --type-aware --deny-warnings .",
-    "lint:fix": "oxlint --type-aware --fix ."
+    "lint:fix": "oxlint --type-aware --fix .",
+    "test:single-core": "bun test --preload ./scripts/single-core-preload.ts src/independent.test.ts --timeout 15000"
   },
   "dependencies": {
     "@zip.js/zip.js": "^2.8.23"

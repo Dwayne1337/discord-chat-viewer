@@ -1,0 +1,26 @@
+# Woodpecker 3.19: serial, secret-free, offline fixture checks.
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+
+clone:
+  - name: clone
+    image: quay.io/woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205
+
+steps:
+  - name: archive-dashboard-checks
+    image: mirror.gcr.io/oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
+    environment:
+      TZ: UTC
+      NO_COLOR: '1'
+      GOMAXPROCS: '2'
+    commands:
+      # Python stdlib supplies an independent ZIP oracle and real PTY driver.
+      - timeout 120s sh -ec 'apt-get update -qq && apt-get install -y --no-install-recommends python3'
+      - bun --version
+      - timeout 120s bun install --frozen-lockfile
+      - timeout 60s bun run lint --threads=2
+      - timeout 60s bun run build
+      - timeout 120s bun test --timeout 15000
+      - timeout 45s bun run test:single-core

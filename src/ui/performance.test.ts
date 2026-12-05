@@ -2,10 +2,9 @@ import {test,expect} from 'bun:test'
 import {Dashboard} from './dashboard.js'
 import {demoArchive,demoTranscript} from './demo.js'
 import {matchingMessageCount,matchesAdvanced,DEFAULT_FILTERS} from './filters.js'
-import {TranscriptLoader,TranscriptViewport,matchesMessage} from './transcript.js'
+import {TranscriptViewport,matchesMessage} from './transcript.js'
 import type {TranscriptEntry} from '../lib/discordArchive.js'
 const key = (d:Dashboard,key:string)=>d.input({type:'key',key})
-const tick = ()=>new Promise(resolve=>setTimeout(resolve,20))
 
 test('list cache survives navigation and invalidates for filters, live search and selection changes',()=>{
   const d = new Dashboard(); d.load(demoArchive())
@@ -41,18 +40,6 @@ test('large transcripts only lay out visible messages, and repeated frames reuse
   viewport.page(source,50,0,18); expect(viewport.messagesLaidOut).toBe(laidOut)
   viewport.page(source,50,100,18); expect(viewport.messagesLaidOut).toBeLessThan(40)
   viewport.page(source,60,0,18); expect(viewport.messagesLaidOut).toBeLessThan(10)
-})
-test('rapid navigation opens only the settled chat, serializes reads and caches revisits',async()=>{
-  const file = new File([],'archive.zip'), calls:string[]=[], results:string[]=[]
-  let release!: (rows:TranscriptEntry[])=>void
-  const loader = new TranscriptLoader(async(_file,id)=>{calls.push(id); return new Promise<TranscriptEntry[]>(resolve=>{release=resolve})},1)
-  const request = (id:string)=>loader.request(file,id,()=>results.push(id),()=>{})
-  request('a'); request('b'); request('c'); await tick(); expect(calls).toEqual(['c'])
-  request('d'); request('e'); await tick(); expect(calls).toEqual(['c'])
-  release([]); await tick(); expect(calls).toEqual(['c','e']); expect(results).toEqual([])
-  release([]); await tick(); expect(results).toEqual(['e'])
-  request('c'); expect(results).toEqual(['e','c']); expect(calls).toEqual(['c','e'])
-  loader.dispose()
 })
 test('sidebar abbreviates Discord labels, scrolls a row at a time and respects hit areas',()=>{
   const d = new Dashboard(), archive=demoArchive()
