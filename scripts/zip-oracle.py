@@ -7,7 +7,7 @@ import zipfile
 
 mode, directory = sys.argv[1:]
 root = Path(directory)
-if mode == 'generate':
+if mode in ('generate', 'generate-pty'):
     for nested in ('', 'package/'):
         name = 'nested' if nested else 'flat'
         files = {
@@ -30,7 +30,7 @@ if mode == 'generate':
                 z.writestr(nested + path, json.dumps(obj))
             z.writestr(nested + 'Messages/c1/broken.json', '{malformed')
             z.writestr(nested + 'Activity/bulk.txt', 'omit')
-            for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for method in (() if mode == 'generate-pty' else (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
                 for size in (4*1024*1024-1, 4*1024*1024, 4*1024*1024+1):
                     # All byte values, NULs, and non-UTF8 data on both copy paths.
                     payload = (bytes(range(256)) * (size//256+1))[:size]
