@@ -52,11 +52,14 @@ test('archive import, exact IDs, slim selection, blank stripping and safe exclus
     expect(rows[0].ID).toBe('557200000000000784')
     await reader.close()
     const before = await readFile(output)
+    // oxlint-disable-next-line typescript/await-thenable -- Bun async assertion typings return void, but the runtime matcher must be awaited.
     await expect(saveArchive(archive,new Set(['c123']),{mode:'selected-only'},output)).rejects.toThrow()
     expect(await readFile(output)).toEqual(before)
+    // oxlint-disable-next-line typescript/await-thenable -- Bun async assertion typings return void, but the runtime matcher must be awaited.
     await expect(saveArchive(archive,new Set(['c123']),{mode:'selected-only'},input)).rejects.toThrow()
     const broken = join(dir,'broken.zip')
     const invalid = {...archive, sourceFile:new File(['invalid zip'],'invalid.zip')}
+    // oxlint-disable-next-line typescript/await-thenable -- Bun async assertion typings return void, but the runtime matcher must be awaited.
     await expect(saveArchive(invalid,new Set(['c123']),{mode:'selected-only'},broken)).rejects.toThrow()
     expect(await Bun.file(broken).exists()).toBe(false)
     const excluded = join(dir,'excluded.zip')

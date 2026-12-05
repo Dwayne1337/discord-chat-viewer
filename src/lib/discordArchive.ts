@@ -676,8 +676,7 @@ export async function loadConversationTranscript(
         return left.order - right.order
       })
       .map((entry) => {
-        const { order, ...transcriptEntry } = entry
-        void order
+        const { order: _order, ...transcriptEntry } = entry
         return transcriptEntry
       })
   } finally {
@@ -1093,6 +1092,7 @@ function createTranscriptEntry(
   )
 
   return {
+    // oxlint-disable-next-line typescript/no-base-to-string -- Coerce archive fields before normalization; malformed values remain searchable.
     id: String(firstDefined(record, ['id', 'ID']) ?? index),
     author: extractAuthor(record, isBlank ? 'Blank row' : 'You'),
     content:
@@ -1288,6 +1288,7 @@ function resolveConversationKind(
     return 'server'
   }
 
+  // oxlint-disable-next-line typescript/no-base-to-string -- Coerce archive fields before normalization; malformed values remain searchable.
   const explicitType = String(firstDefined(record, ['type', 'Type']) ?? '').toLowerCase()
 
   if (
@@ -1602,7 +1603,7 @@ function isBlankMessageRow(record: JsonRecord): boolean {
     getAttachmentCount(record) === 0
 }
 
-async function readJsonEntry(entry: FileEntry): Promise<unknown | undefined> {
+async function readJsonEntry(entry: FileEntry): Promise<unknown> {
   try {
     const text = await entry.getData(new TextWriter())
     // Quote unquoted snowflake fields so transcript / summary IDs stay exact.
@@ -2016,7 +2017,7 @@ async function mapLimit<Input, Output>(
   limit: number,
   mapper: (item: Input, index: number) => Promise<Output>,
 ): Promise<Output[]> {
-  const results = new Array<Output>(items.length)
+  const results: Output[] = []
   let nextIndex = 0
 
   async function worker() {

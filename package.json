@@ -11,9 +11,20 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
     "test": "bun test",
-    "filter-inactive": "bun src/cli.ts inactive"
+    "filter-inactive": "bun src/cli.ts inactive",
+    "lint": "oxlint --type-aware --deny-warnings .",
+    "lint:fix": "oxlint --type-aware --fix ."
   },
-  "dependencies": { "@zip.js/zip.js": "^2.8.23" },
-  "devDependencies": { "@types/bun": "^1.2.15", "typescript": "~5.9.3" },
-  "engines": { "bun": ">=1.2.0" }
+  "dependencies": {
+    "@zip.js/zip.js": "^2.8.23"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.15",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "~5.9.3"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  }
 }

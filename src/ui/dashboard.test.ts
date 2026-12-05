@@ -41,3 +41,12 @@ test('input handles fragmented unicode, arrows, mouse, paste and escape',()=>{
   p.feed(Buffer.from('\x1b[<0;3;4M')); p.feed(Buffer.from('\x1b')); p.flushEscape()
   expect(events).toEqual([{type:'key',key:'down'},{type:'key',key:'日'},{type:'paste',text:'hello world'},{type:'mouse',x:2,y:3,action:'click'},{type:'key',key:'escape'}])
 })
+
+test('backspace removes a complete emoji or combining sequence from prompts',()=>{
+  const d = dashboard()
+  key(d,'ctrl-f')
+  d.value='hello👩‍💻'
+  key(d,'backspace'); expect(d.value).toBe('hello')
+  d.value='cafe\u0301'
+  key(d,'backspace'); expect(d.value).toBe('caf')
+})

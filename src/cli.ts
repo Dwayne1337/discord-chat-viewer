@@ -61,7 +61,7 @@ async function runUI(input?: string, demo = false): Promise<void> {
     try { const archive = await readArchive(path,progress); demo = false; model.load(archive); sourcePath = path }
     catch(e) { error(e) }
     finally { model.busy = false; model.progress = undefined; render() }
-    await transcript()
+    transcript()
   }
   let escapeTimer: ReturnType<typeof setTimeout> | undefined
   let resolveExit: () => void
@@ -86,7 +86,7 @@ async function runUI(input?: string, demo = false): Promise<void> {
     if (command === 'open') {
       try { void load(localPath(model.submitted)) } catch(e) { error(e) }
     }
-    if (command === 'transcript') void transcript()
+    if (command === 'transcript') transcript()
     if (command === 'export' && model.archive) {
       if (demo) { model.status = 'Demo is read-only. Open a real archive to export.' }
       else if (!model.selected.size) { model.status = 'Select conversations with Space or a before exporting.'; model.error = true }
@@ -109,7 +109,7 @@ async function runUI(input?: string, demo = false): Promise<void> {
   process.on('SIGTERM',cleanup); process.on('SIGINT',cleanup); process.on('exit',cleanup)
   process.stdout.write('\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h')
   try {
-    if (demo) { model.load(demoArchive()); model.status = 'DEMO · Fictional conversations · Open a real archive with o'; await transcript() }
+    if (demo) { model.load(demoArchive()); model.status = 'DEMO · Fictional conversations · Open a real archive with o'; transcript() }
     else if (sourcePath) await load(sourcePath)
     render(); await exited
   } finally { cleanup() }
