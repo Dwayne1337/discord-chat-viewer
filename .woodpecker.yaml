@@ -10,17 +10,12 @@ clone:
 
 steps:
   - name: archive-dashboard-checks
-    image: mirror.gcr.io/oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
+    image: docker-registry.darter-major.ts.net/ci/state-bafe3f8210ad:2026-12-07@sha256:d5776b364dac271159c22703ea90476755d5a75669a25d8ecdd93adf99e6f254
     environment:
       TZ: UTC
       NO_COLOR: '1'
       GOMAXPROCS: '2'
+    volumes:
+      - ci-workflow:/ci-state
     commands:
-      # Python stdlib supplies an independent ZIP oracle and real PTY driver.
-      - timeout 120s sh -ec 'apt-get update -qq && apt-get install -y --no-install-recommends python3'
-      - bun --version
-      - timeout 120s bun install --frozen-lockfile
-      - timeout 60s bun run lint --threads=2
-      - timeout 60s bun run build
-      - timeout 120s bun test --timeout 15000
-      - timeout 45s bun run test:single-core
+      - python3 .ci/ci-state.py -- sh .ci/state/root-archive-dashboard-checks.sh
