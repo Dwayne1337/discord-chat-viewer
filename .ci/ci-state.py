@@ -72,7 +72,9 @@ def synchronize(source, workspace, state):
         else:
             if target.is_file() and not target.is_symlink() and filecmp.cmp(original, target, shallow=False):
                 # Executable bits can change independently of content.
-                target.chmod(original.stat().st_mode & 0o777)
+                mode = original.stat().st_mode & 0o777
+                if target.stat().st_mode & 0o777 != mode:
+                    target.chmod(mode)
                 continue
             remove(target)
             shutil.copy2(original, target)
@@ -105,6 +107,17 @@ def synchronize(source, workspace, state):
                     subprocess.run(['git', 'config', '--file', str(config), '--replace-all', key, clean], check=True)
             else:
                 subprocess.run(['git', 'config', '--file', str(config), '--unset-all', key], check=False)
+    # The copied index still contains the original checkout's inode/ctime
+    # cache. JGit can report that as dirty even when native Git sees identical
+    # content. Refresh each submodule and the root without touching source mtimes.
+    for gitfile in sorted(metadata, key=lambda path: -len(path.parts)):
+        result = subprocess.run(['git', '-C', str(workspace / gitfile.parent),
+                                 'update-index', '--refresh'], capture_output=True)
+        # Status 1 means actual tracked edits, which must remain dirty. Fatal
+        # metadata/I/O failures still fail the run rather than hiding them.
+        if result.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(result.returncode, result.args,
+                                                result.stdout, result.stderr)
     record.write_text(json.dumps(sorted(names)))
     return copied, len(names)
 
