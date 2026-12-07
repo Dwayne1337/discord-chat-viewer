@@ -11,8 +11,8 @@ The helper refreshes tracked source and Git metadata, removes checkout credentia
 retains unchanged file timestamps, and preserves dependency stores and ignored
 build outputs. Build/test commands still run; build tools decide which outputs
 are reusable. Prepared images pin the original runtime version and add Python/Git
-and the setup tools needed by these checks. CI_CLEAN_BUILD=true clears the current
-workspace/home before running. A toolchain-image change creates fresh state.
+and the setup tools needed by these checks. CI_CLEAN_BUILD=true clears the workflow state once per pipeline, preserving
+artifacts for later sequential steps; reruns start empty again. A toolchain-image change creates fresh state.
 
 Inactive state has a 14-day TTL, a 24 GiB per-repository soft budget and a 64 GiB
 worker-wide soft budget. Active/referenced volumes are protected, so these are

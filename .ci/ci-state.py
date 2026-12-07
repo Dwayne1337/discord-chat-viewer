@@ -109,6 +109,24 @@ def synchronize(source, workspace, state):
     return copied, len(names)
 
 
+def clean_state(state, explicit, environment):
+    if not explicit and environment.get('CI_CLEAN_BUILD') != 'true':
+        return
+    marker = state / '.clean-pipeline'
+    identity = None
+    if not explicit and environment.get('CI_PIPELINE_NUMBER'):
+        identity = json.dumps([environment.get(key, '') for key in
+                               ('CI_PIPELINE_NUMBER', 'CI_PIPELINE_CREATED', 'CI_PIPELINE_STARTED')])
+        if marker.is_file() and marker.read_text() == identity:
+            return
+    for name in ['workspace', 'home', 'tracked.json']:
+        remove(state / name)
+    if identity is not None:
+        marker.write_text(identity)
+    else:
+        remove(marker)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--export', dest='exports', action='append', default=[])
@@ -133,9 +151,9 @@ def main():
     with (state / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         print(f'CI_STATE lock_wait_seconds={time.monotonic()-started:.3f}', flush=True)
-        if args.clean or os.environ.get('CI_CLEAN_BUILD') == 'true':
-            for name in ['workspace', 'home', 'tracked.json']:
-                remove(state / name)
+        # A clean pipeline clears a shared workflow only once, preserving
+        # artifacts passed between its later sequential steps.
+        clean_state(state, args.clean, os.environ)
         workspace = state / 'workspace'
         workspace.mkdir(exist_ok=True)
         home = state / 'home'
