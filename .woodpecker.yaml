@@ -1,3 +1,7 @@
+labels:
+  platform: linux/amd64
+  backend: docker
+
 # Woodpecker 3.19: serial, secret-free, offline fixture checks.
 when:
   - event: pull_request
