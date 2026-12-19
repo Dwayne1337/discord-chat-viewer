@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "project": "discord-chat-viewer",
+  "platforms": [
+    "linux"
+  ],
+  "groups": [],
+  "signing": "No signing required for these checks.",
+  "checks": [
+    {
+      "name": "typecheck-linux",
+      "platform": "linux",
+      "level": "typecheck",
+      "toolchains": {
+        "node": "24",
+        "bun": "1.5.0"
+      },
+      "setup": "bun install --frozen-lockfile",
+      "command": "bun run build"
+    }
+  ]
+}
