@@ -40,8 +40,15 @@ test('search scopes and matching semantics',()=>{
   expect(matches({searchScope:'participants'},'hello')).toBe(false)
 })
 test('sorts include metadata counts and unknown dates sort last in oldest mode',()=>{
-  const other = {...chat,displayName:'Another',messageCount:20,blankMessageCount:5,totalBytes:600,fileCount:5,participants:['a','b','c'],lastActivityMs:now}
-  for (const sort of ['recent','messages','size','blanks','participants','files','name'] as const) expect(compareConversations(chat,other,sort)).toBeGreaterThan(0)
+  const other = {...chat,lastActivityMs:now}
+  const changes = {
+    recent:{lastActivityMs:now}, messages:{messageCount:20}, size:{totalBytes:600},
+    blanks:{blankMessageCount:5}, participants:{participants:['a','b','c']},
+    files:{fileCount:5}, name:{displayName:'Another'},
+  }
+  for (const sort of Object.keys(changes) as (keyof typeof changes)[]) {
+    expect(compareConversations(chat,{...chat,...changes[sort]},sort)).toBeGreaterThan(0)
+  }
   expect(compareConversations(chat,other,'oldest')).toBeLessThan(0)
   expect(compareConversations({...chat,lastActivityMs:undefined},other,'oldest')).toBeGreaterThan(0)
 })

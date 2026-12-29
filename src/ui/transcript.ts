@@ -21,16 +21,14 @@ export class TranscriptViewport {
     const searchChanged = this.query !== normalized || this.mode !== mode || this.order !== order
     if (sourceChanged || searchChanged) {
       this.messages = normalized ? source.filter(message=>matchesMessage(message.content,normalized,mode)) : source
-      {
-        this.messages = [...this.messages].sort((a,b)=>{
-          if (order === 'alphabetical' || order === 'alphabetical-reverse') return (order === 'alphabetical' ? 1 : -1)*textOrder.compare(a.content,b.content)
-          const left = a.timestampMs ?? (a.timestamp ? Date.parse(a.timestamp) : NaN)
-          const right = b.timestampMs ?? (b.timestamp ? Date.parse(b.timestamp) : NaN)
-          if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0
-          if (!Number.isFinite(right)) return -1
-          return order === 'newest' ? right-left : left-right
-        })
-      }
+      this.messages = [...this.messages].sort((a,b)=>{
+        if (order === 'alphabetical' || order === 'alphabetical-reverse') return (order === 'alphabetical' ? 1 : -1)*textOrder.compare(a.content,b.content)
+        const left = a.timestampMs ?? (a.timestamp ? Date.parse(a.timestamp) : NaN)
+        const right = b.timestampMs ?? (b.timestamp ? Date.parse(b.timestamp) : NaN)
+        if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0
+        if (!Number.isFinite(right)) return -1
+        return order === 'newest' ? right-left : left-right
+      })
       this.order = order
       this.source = source; this.query = normalized; this.mode = mode
       offset = 0

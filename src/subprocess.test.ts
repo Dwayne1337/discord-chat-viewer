@@ -11,16 +11,16 @@ test('bundled PTY dashboard and timezone subprocess contracts',async()=>{
     expect(exitCode).toBe(0)
   }
   try {
-    await run(['python3','scripts/zip-oracle.py','generate-pty',dir])
+    await run(['python3','-I','scripts/zip-oracle.py','generate-pty',dir])
     const build=await Bun.build({entrypoints:['src/cli.ts'],target:'bun',outdir:join(dir,'bundle')})
     expect(build.success).toBe(true)
-    await run(['python3','scripts/pty-smoke.py',process.execPath,build.outputs[0]!.path,join(dir,'flat.zip'),join(dir,'selected.zip')])
+    await run(['python3','-I','scripts/pty-smoke.py',process.execPath,build.outputs[0]!.path,join(dir,'flat.zip'),join(dir,'selected.zip')])
     const clock=join(dir,'clock.ts')
     await Bun.write(clock,'Date.now=()=>1793061000000')
     for(const TZ of ['UTC','Europe/Berlin']) {
       await run([process.execPath,'scripts/timezone-check.ts',join(dir,'flat.zip')],{...process.env,TZ})
       await run([process.execPath,'--preload',clock,build.outputs[0]!.path,'inactive',join(dir,'clock.zip'),join(dir,TZ.replace('/','-')+'.zip'),'--years=2'],{...process.env,TZ})
     }
-    await run(['python3','scripts/zip-oracle.py','verify-clock',dir])
+    await run(['python3','-I','scripts/zip-oracle.py','verify-clock',dir])
   } finally {await rm(dir,{recursive:true,force:true})}
 },60000)

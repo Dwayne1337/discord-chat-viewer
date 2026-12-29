@@ -58,7 +58,7 @@ def synchronize(source, workspace, state):
         original = source / relative(name)
         target = safe_target(workspace, name)
         # A gitlink is not a regular file. Its recursive files are listed above.
-        if original.is_dir():
+        if not original.is_symlink() and original.is_dir():
             continue
         for parent in Path(name).parents:
             if (source / parent / '.git').is_file():

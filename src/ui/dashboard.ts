@@ -129,22 +129,25 @@ export class Dashboard {
       return
     }
     if (event.type === 'mouse') {
-      if (this.prompt === 'command' && event.action === 'click') {
-        const hit = [...this.hits].reverse().find(h=>event.x>=h.x && event.x<h.x+h.w && event.y>=h.y && event.y<h.y+h.h)
-        if (hit?.key.startsWith('command:')) { this.commandCursor = Number(hit.key.slice(8)); this.value = '/'+this.commandMatches[this.commandCursor]!.name; return this.runCommand() }
+      const overlay = event.action === 'click' && (this.prompt === 'command' || this.filtersOpen)
+        ? this.hits.findLast(h => event.x >= h.x && event.x < h.x+h.w && event.y >= h.y && event.y < h.y+h.h)
+        : undefined
+      if (this.prompt === 'command' && overlay?.key.startsWith('command:')) {
+        const name = overlay.key.slice(8)
+        if (!this.commandMatches.some(entry => entry.name === name)) return
+        this.value = '/' + name
+        return this.runCommand()
       }
       if (this.help || this.prompt) return
       if (this.filterPicking) {
-        const hit = [...this.hits].reverse().find(h=>event.x>=h.x && event.x<h.x+h.w && event.y>=h.y && event.y<h.y+h.h)
-        if (event.action === 'click' && hit?.key.startsWith('choice:')) { this.pickerCursor = Number(hit.key.slice(7)); return this.input({type:'key',key:'enter'}) }
+        if (event.action === 'click' && overlay?.key.startsWith('choice:')) { this.pickerCursor = Number(overlay.key.slice(7)); return this.input({type:'key',key:'enter'}) }
         if (event.action !== 'click') return this.input({type:'key',key:event.action === 'down' ? 'down' : 'up'})
         return
       }
       if (this.filtersOpen) {
         if (event.action !== 'click') { this.filterCursor = Math.max(0, Math.min(FIELDS.length-1,this.filterCursor + (event.action === 'down' ? 1 : -1))); return }
-        const hit = [...this.hits].reverse().find(h => event.x >= h.x && event.x < h.x+h.w && event.y >= h.y && event.y < h.y+h.h)
-        if (hit?.key.startsWith('field:')) { this.filterCursor = Number(hit.key.slice(6)); return this.input({type:'key',key:'enter'}) }
-        if (hit?.key === 'f' || hit?.key === 'r') return this.input({type:'key',key:hit.key})
+        if (overlay?.key.startsWith('field:')) { this.filterCursor = Number(overlay.key.slice(6)); return this.input({type:'key',key:'enter'}) }
+        if (overlay?.key === 'f') return this.input({type:'key',key:overlay.key})
         return
       }
       if (event.action !== 'click') {
@@ -283,8 +286,7 @@ export class Dashboard {
     const top = 7, bottom = height-8
     this.contentTop = top; this.contentBottom = bottom
     c.text(2,6,'Conversations',this.focus==='chats' ? theme.panel : theme.muted,left-2)
-    c.text(left+1,6,'│',theme.border,1)
-    for (let y = 7; y < bottom; y++) c.text(left+1,y,'│',theme.border,1)
+    for (let y = 6; y < bottom; y++) c.text(left+1,y,'│',theme.border,1)
     this.pageSize = Math.max(1,Math.floor((bottom-top)/2))
     this.sidebarOffset = Math.max(0,Math.min(this.sidebarOffset,Math.max(0,list.length-this.pageSize)))
     if (this.cursor < this.sidebarOffset) this.sidebarOffset = this.cursor
@@ -348,7 +350,7 @@ export class Dashboard {
         const style = i+start===this.commandCursor ? theme.selected : theme.panel
         c.fill(1,py+i,width-2,1,style)
         c.text(3,py+i,`${i+start===this.commandCursor ? '›' : ' '} ${pad('/'+entry.name,16)} ${entry.description}`,style,width-6)
-        this.hits.push({x:1,y:py+i,w:width-2,h:1,key:`command:${start+i}`})
+        this.hits.push({x:1,y:py+i,w:width-2,h:1,key:`command:${entry.name}`})
       })
       if (!entries.length) c.text(3,py,'No matching commands',theme.muted,width-6)
       c.text(2,height-1,'↑↓ choose · Tab complete · Enter run · Esc cancel',theme.muted,width-4)
@@ -380,7 +382,6 @@ export class Dashboard {
       const field = FIELDS[this.filterCursor]!, choices = this.fieldChoices(field)!
       const w = Math.min(width-8,82), h = Math.min(height-6,28), px = Math.floor((width-w)/2), py = Math.floor((height-h)/2)
       c.box(px,py,w,h,`Filters › ${field.label}`,theme)
-      this.hits = []
       const page = h-7, offset = Math.max(0,this.pickerCursor-page+1)
       choices.slice(offset,offset+page).forEach((choice,i)=>{
         const index = offset+i, style = index === this.pickerCursor ? theme.selected : theme.panel, y = py+2+i

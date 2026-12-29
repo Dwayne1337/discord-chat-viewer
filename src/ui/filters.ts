@@ -97,6 +97,9 @@ export function matchesAdvanced(c: ConversationSummary, f: AdvancedFilters, quer
     if (f.searchScope === 'messages') return count > 0
     if (count > 0) return true
   }
+  if (f.matchMode === 'exact' && f.searchScope === 'anywhere') {
+    return ['name','participants','server','id'].some(scope => searchFields(c,scope).includes(q))
+  }
   const normalized = searchFields(c,f.searchScope)
   if (f.matchMode === 'exact') return normalized.some(v=>v===q)
   const haystack = normalized.join(' ')
@@ -107,5 +110,5 @@ export function compareConversations(a: ConversationSummary,b: ConversationSumma
     sort === 'messages' ? b.messageCount-a.messageCount : sort === 'size' ? b.totalBytes-a.totalBytes :
     sort === 'blanks' ? b.blankMessageCount-a.blankMessageCount : sort === 'participants' ? b.participants.length-a.participants.length :
     sort === 'files' ? b.fileCount-a.fileCount : sort === 'name' || sort === 'name-desc' ? 0 : (b.lastActivityMs ?? 0)-(a.lastActivityMs ?? 0)
-  return (Number.isNaN(delta) ? 0 : delta) || (sort === 'name-desc' ? -1 : 1)*nameOrder.compare(conversationName(a),conversationName(b))
+  return delta || (sort === 'name-desc' ? -1 : 1)*nameOrder.compare(conversationName(a),conversationName(b))
 }

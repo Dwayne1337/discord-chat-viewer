@@ -1,12 +1,11 @@
 #!/usr/bin/env bun
-import { resolve } from 'node:path'
 import { Dashboard } from './ui/dashboard.js'
 import { frameUpdate } from './ui/render.js'
 import { demoArchive, demoTranscript } from './ui/demo.js'
 import { TranscriptLoader } from './ui/transcript.js'
 import { InputParser } from './ui/input.js'
 import { readArchive, saveArchive, defaultOutput, localPath } from './archive.js'
-import { loadConversationTranscript } from './lib/discordArchive.js'
+import { isConversationInactive, loadConversationTranscript } from './lib/discordArchive.js'
 
 const HELP = `Discord Archive Workbench
 
@@ -132,10 +131,10 @@ async function main() {
       console.log(JSON.stringify({file:input,conversations:archive.conversations.length,messages:archive.conversations.reduce((n,c)=>n+c.messageCount,0),blankRows:archive.totalBlankMessageCount,uncompressedBytes:archive.totalBytes},null,2)); return
     }
     const cutoff = Date.now()-years*365*86400000
-    const ids = new Set(archive.conversations.filter(c => c.lastActivityMs !== undefined && c.lastActivityMs < cutoff).map(c=>c.id))
+    const ids = new Set(archive.conversations.filter(c => isConversationInactive(c, cutoff)).map(c=>c.id))
     if (!ids.size) throw new Error('No inactive conversations found; no export written.')
     const output = positions[1] ? localPath(positions[1]) : input.replace(/\.zip$/i,'')+`-inactive-${years}y.zip`
-    const size = await saveArchive(archive,ids,{mode:'selected-only',slim:true},resolve(output))
+    const size = await saveArchive(archive,ids,{mode:'selected-only',slim:true},output)
     console.log(`Exported ${ids.size} conversations · ${(size/1e6).toFixed(2)} MB → ${output}`); return
   }
   if (args.length > 1 || args[0]?.startsWith('-')) throw new Error(HELP)

@@ -1,4 +1,4 @@
-import {test,expect} from 'bun:test'
+import {test,expect,setSystemTime} from 'bun:test'
 import {Dashboard} from './dashboard.js'
 import {demoArchive,demoTranscript} from './demo.js'
 import {matchingMessageCount,matchesAdvanced,DEFAULT_FILTERS} from './filters.js'
@@ -7,16 +7,20 @@ import type {TranscriptEntry} from '../lib/discordArchive.js'
 const key = (d:Dashboard,key:string)=>d.input({type:'key',key})
 
 test('list cache survives navigation and invalidates for filters, live search and selection changes',()=>{
-  const d = new Dashboard(); d.load(demoArchive())
-  const list = d.filtered
-  key(d,'down'); expect(d.filtered).toBe(list)
-  d.render(100,30,false); expect(d.filtered).toBe(list)
-  key(d,'5'); const inactive = d.filtered; expect(inactive).not.toBe(list); expect(inactive.length).toBe(6)
-  key(d,'ctrl-f'); d.input({type:'paste',text:'Jordan'}); expect(d.filtered.map(c=>c.displayName)).toEqual(['Jordan Lee'])
-  key(d,'escape'); expect(d.filtered.length).toBe(6)
-  key(d,'a'); key(d,'6'); expect(d.filtered.length).toBe(6)
-  const id = d.filtered[0]!.id; d.selected.delete(id); expect(d.filtered.length).toBe(5)
-  d.selected.add('not-an-archive-id'); expect(d.filtered.length).toBe(5)
+  const d = new Dashboard()
+  setSystemTime(new Date('2026-10-04T12:00:00Z'))
+  try {
+    d.load(demoArchive())
+    const list = d.filtered
+    key(d,'down'); expect(d.filtered).toBe(list)
+    d.render(100,30,false); expect(d.filtered).toBe(list)
+    key(d,'5'); const inactive = d.filtered; expect(inactive).not.toBe(list); expect(inactive.length).toBe(6)
+    key(d,'ctrl-f'); d.input({type:'paste',text:'Jordan'}); expect(d.filtered.map(c=>c.displayName)).toEqual(['Jordan Lee'])
+    key(d,'escape'); expect(d.filtered.length).toBe(6)
+    key(d,'a'); key(d,'6'); expect(d.filtered.length).toBe(6)
+    const id = d.filtered[0]!.id; d.selected.delete(id); expect(d.filtered.length).toBe(5)
+    d.selected.add('not-an-archive-id'); expect(d.filtered.length).toBe(5)
+  } finally { setSystemTime() }
 })
 test('inactive demo summaries and every visible message share the same real cutoff',()=>{
   const now = Date.now(), d = new Dashboard(); d.load(demoArchive(now)); key(d,'5')
@@ -27,7 +31,7 @@ test('inactive demo summaries and every visible message share the same real cuto
     expect(transcript.every(m=>m.timestampMs! < now-730*86400000)).toBe(true)
     d.transcriptId=chat.id; d.transcript=transcript; d.cursor=d.filtered.indexOf(chat)
     const frame=d.render(110,32,false)
-    expect(frame).toContain(chat.lastActivityAt!.slice(0,10))
+    expect(frame).toContain(`You  ·  ${transcript[0]!.timestamp}`)
   }
 })
 test('large transcripts only lay out visible messages, and repeated frames reuse the layout',()=>{

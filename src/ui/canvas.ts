@@ -11,7 +11,7 @@ function graphemes(value: string): string[] { return /^[\x20-\x7e]*$/.test(value
 export function cellWidth(char: string): number {
   if (char.includes("\u200d") || char.includes("\ufe0f") || /\p{Regional_Indicator}/u.test(char)) return 2;
   const n = char.codePointAt(0)!;
-  if (/\p{Mark}/u.test(char) || n === 0x200d || n === 0xfe0f) return 0;
+  if (/^\p{Mark}/u.test(char)) return 0;
   return n >= 0x1100 && (n <= 0x115f || n >= 0x2e80 && n <= 0xa4cf ||
     n >= 0xac00 && n <= 0xd7a3 || n >= 0xf900 && n <= 0xfaff ||
     n >= 0xfe10 && n <= 0xfe6f || n >= 0xff00 && n <= 0xff60 ||
@@ -121,16 +121,6 @@ export class Canvas {
       this.text(x + width - 1, row, "│", theme.border, 1);
     }
     this.text(x + 2, y, ` ${title} `, theme.accent, width - 4);
-  }
-  progress(x: number, y: number, width: number, fraction: number, theme: Theme, color: boolean): void {
-    width = Math.max(0, width);
-    const count = Math.round(Math.max(0, Math.min(1, fraction)) * width);
-    if (color) {
-      this.fill(x, y, width, 1, { ...theme.border, bg: theme.border.fg });
-      this.fill(x, y, count, 1, { ...theme.accent, bg: theme.accent.fg });
-    } else {
-      this.text(x, y, "=".repeat(count) + "-".repeat(width - count), theme.panel, width);
-    }
   }
   dim(style: Style): void {
     for (const row of this.grid) for (const cell of row) cell.style = style;

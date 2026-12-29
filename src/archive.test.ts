@@ -112,7 +112,6 @@ test('generated archive drives dashboard filters and the bundled noninteractive 
     expect(dashboard.filtered.map(chat => chat.id)).toEqual(['c123'])
 
     const build = await Bun.build({entrypoints:['src/cli.ts'], target:'bun', outdir:join(dir, 'build')})
-    expect(build.success).toBe(true)
     if (!build.success) throw new Error(build.logs.map(log => log.message).join('\n'))
     const cli = build.outputs[0]!.path
     const inspect = Bun.spawnSync([process.execPath, cli, 'inspect', input])

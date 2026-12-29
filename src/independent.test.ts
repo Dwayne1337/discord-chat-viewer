@@ -6,7 +6,7 @@ import {readArchive, saveArchive} from './archive.js'
 import {loadConversationTranscript} from './lib/discordArchive.js'
 
 function python(...args:string[]) {
-  const result = Bun.spawnSync(['python3', 'scripts/zip-oracle.py', ...args])
+  const result = Bun.spawnSync(['python3','-I', 'scripts/zip-oracle.py', ...args])
   expect(result.stderr.toString()).toBe('')
   expect(result.exitCode).toBe(0)
 }

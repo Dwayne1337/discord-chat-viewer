@@ -51,13 +51,7 @@ export interface MessageSnippet {
   timestampMs?: number
 }
 
-export interface TranscriptEntry {
-  id: string
-  author: string
-  content: string
-  attachmentCount: number
-  timestamp?: string
-  timestampMs?: number
+export interface TranscriptEntry extends MessageSnippet {
   isBlank: boolean
 }
 
@@ -102,7 +96,6 @@ type JsonRecord = Record<string, unknown>
 
 interface ServerChannelInfo {
   name?: string
-  guildId?: string
   guildName?: string
 }
 
@@ -397,7 +390,8 @@ export async function exportDiscordArchive(
       const conversationId = getConversationId(normalizedPath)
 
       if (!conversationId) {
-        return true
+        // Keep the index, but never include unselected loose files from Messages.
+        return normalizedPath === archive.indexEntryPath || !isLooseMessagesFile(normalizedPath)
       }
 
       return keptConversationIds.has(conversationId)
@@ -470,13 +464,14 @@ export async function exportDiscordArchive(
           const text = await entry.getData(new TextWriter(), {
             useWebWorkers: false,
           })
-          const rewritten = options.stripBlankRows
-            ? rewriteConversationTranscriptText(text, path)
+          const quoted = quoteNumericSnowflakeIds(text)
+          const rewritten = options.stripBlankRows && !isNamedPath(path, 'channel.json')
+            ? rewriteConversationTranscriptText(quoted)
             : undefined
           result = {
             kind: 'text',
             path,
-            text: rewritten ?? quoteNumericSnowflakeIds(text),
+            text: rewritten ?? quoted,
             entry,
             byteWeight,
           }
@@ -550,7 +545,6 @@ export async function exportDiscordArchive(
           currentBytes: completedBytes,
           totalBytes,
         })
-        // Let React paint progress without stalling the whole export.
         if (completed % 50 === 0) {
           await yieldToBrowser()
         }
@@ -584,15 +578,7 @@ function shouldBufferEntry(entry: FileEntry): boolean {
 }
 
 function isConversationJsonPath(path: string): boolean {
-  if (!path.toLowerCase().endsWith('.json')) {
-    return false
-  }
-
-  if (!getConversationId(path) || isMessagesIndexPath(path)) {
-    return false
-  }
-
-  return true
+  return path.toLowerCase().endsWith('.json') && !!getConversationId(path)
 }
 
 export async function loadConversationTranscript(
@@ -612,14 +598,10 @@ export async function loadConversationTranscript(
         normalizePath(left.filename).localeCompare(normalizePath(right.filename)),
       )
 
-    const collected: Array<TranscriptEntry & { order: number }> = []
-    let order = 0
+    const collected: TranscriptEntry[] = []
 
     for (const entry of entries) {
-      if (
-        !entry.filename.toLowerCase().endsWith('.json') ||
-        isMessagesIndexPath(entry.filename)
-      ) {
+      if (!entry.filename.toLowerCase().endsWith('.json') || isNamedPath(entry.filename, 'channel.json')) {
         continue
       }
 
@@ -648,8 +630,7 @@ export async function loadConversationTranscript(
           continue
         }
 
-        order += 1
-        collected.push({ ...transcriptEntry, order })
+        collected.push(transcriptEntry)
 
         if (collected.length - lastReportedCount >= 500) {
           lastReportedCount = collected.length
@@ -681,11 +662,7 @@ export async function loadConversationTranscript(
           return 1
         }
 
-        return left.order - right.order
-      })
-      .map((entry) => {
-        const { order: _order, ...transcriptEntry } = entry
-        return transcriptEntry
+        return 0
       })
   } finally {
     await reader.close()
@@ -869,10 +846,14 @@ async function summarizeConversation(
 
     const record = asRecord(json)
 
-    if (record && isNamedPath(entry.filename, 'channel.json')) {
-      channelRecord = record
-      metadataRecords.push(record)
-    } else if (record && looksLikeMetadata(record)) {
+    if (isNamedPath(entry.filename, 'channel.json')) {
+      if (record) {
+        channelRecord = record
+        metadataRecords.push(record)
+      }
+      continue
+    }
+    if (record && looksLikeMetadata(record)) {
       metadataRecords.push(record)
     }
 
@@ -987,9 +968,7 @@ function summarizeTranscriptMessages(messages: unknown[]) {
     // Blank rows (empty Contents, no attachments) still carry real
     // snowflake IDs and timestamps. Count them for inactivity so a chat
     // with only recent empty rows is not mis-classified as stale.
-    const timestampMs = toEpochMilliseconds(
-      firstDefined(candidate, MESSAGE_TIMESTAMP_KEYS),
-    )
+    const timestampMs = transcriptEntry?.timestampMs
 
     if (
       timestampMs !== undefined &&
@@ -1005,16 +984,12 @@ function summarizeTranscriptMessages(messages: unknown[]) {
       lastActivityMs = timestampMs
     }
 
-    if (isBlankMessageRow(candidate)) {
+    if (!transcriptEntry || transcriptEntry.isBlank) {
       blankMessageCount += 1
       continue
     }
 
-    const snippet = createSnippet(candidate, index)
-    if (!snippet) {
-      continue
-    }
-
+    const snippet = createSnippet(transcriptEntry)
     latestSnippets = mergeLatestSnippets(latestSnippets, [snippet])
   }
 
@@ -1047,10 +1022,6 @@ function appendSearchText(
 
   const nextChunk = value.slice(0, available)
 
-  if (!nextChunk) {
-    return existing
-  }
-
   return existing ? `${existing} ${nextChunk}` : nextChunk
 }
 
@@ -1064,13 +1035,7 @@ function normalizeSearchText(value: string | undefined): string | undefined {
   return condensed || undefined
 }
 
-function createSnippet(record: JsonRecord, index: number): MessageSnippet | undefined {
-  const transcriptEntry = createTranscriptEntry(record, index)
-
-  if (!transcriptEntry || transcriptEntry.isBlank) {
-    return undefined
-  }
-
+function createSnippet(transcriptEntry: TranscriptEntry): MessageSnippet {
   return {
     id: transcriptEntry.id,
     author: transcriptEntry.author,
@@ -1179,15 +1144,7 @@ function extractConversationMetadata(
 
   participants = Array.from(new Set(participants))
 
-  if (!shortName) {
-    if (kind === 'direct' && participants[0]) {
-      shortName = participants[0]
-    } else if (kind === 'group' && participants.length > 0) {
-      shortName = participants.join(', ')
-    } else {
-      shortName = lookupId ?? id
-    }
-  }
+  shortName ||= lookupId ?? id
 
   // Prefer Messages/index.json labels (e.g. "Direct Message with alice#0")
   // over raw recipient snowflakes. Only fall back to participants when the
@@ -1408,37 +1365,17 @@ async function copyOriginalEntry(
   writer: ZipWriter<Blob>,
   entry: FileEntry,
   normalizedPath: string,
-  onProgress?: (loadedBytes: number) => void,
 ): Promise<void> {
-  if (entry.encrypted) {
-    await copyInflatedEntry(writer, entry, normalizedPath)
-    onProgress?.(entry.compressedSize)
-    return
-  }
-
   const stream = new TransformStream<Uint8Array>()
 
   await Promise.all([
     entry.getData(stream.writable, {
-      onprogress: (loadedBytes) => {
-        onProgress?.(loadedBytes)
-        return undefined
-      },
       passThrough: true,
       transferStreams: false,
       useWebWorkers: false,
     }),
     writer.add(normalizedPath, stream.readable, getPassThroughWriteOptions(entry)),
   ])
-}
-
-async function copyInflatedEntry(
-  writer: ZipWriter<Blob>,
-  entry: FileEntry,
-  normalizedPath: string,
-): Promise<void> {
-  const blob = await entry.getData(new BlobWriter())
-  await writer.add(normalizedPath, new BlobReader(blob), getWriteOptions(entry))
 }
 
 function getPassThroughWriteOptions(entry: FileEntry): ZipWriterAddDataOptions {
@@ -1457,22 +1394,11 @@ function getPassThroughWriteOptions(entry: FileEntry): ZipWriterAddDataOptions {
  * Strip blank transcript rows and re-serialize with snowflake IDs kept as
  * JSON strings (safe for Undiscord / any JSON.parse consumer).
  */
-function rewriteConversationTranscriptText(
-  text: string,
-  normalizedPath: string,
-): string | undefined {
-  if (
-    !normalizedPath.toLowerCase().endsWith('.json') ||
-    !getConversationId(normalizedPath) ||
-    isMessagesIndexPath(normalizedPath)
-  ) {
-    return undefined
-  }
-
+function rewriteConversationTranscriptText(text: string): string | undefined {
   let json: unknown
 
   try {
-    json = JSON.parse(quoteNumericSnowflakeIds(text))
+    json = JSON.parse(text)
   } catch {
     return undefined
   }
@@ -1480,8 +1406,7 @@ function rewriteConversationTranscriptText(
   const rewritten = stripBlankRowsFromJson(json)
 
   if (rewritten.removed === 0) {
-    // Still return quoted-ID form so callers always get a safe payload.
-    return quoteNumericSnowflakeIds(text)
+    return text
   }
 
   // Keep IDs as strings — do NOT unquote back to numbers.
@@ -1497,24 +1422,21 @@ function rewriteConversationTranscriptText(
  * then returns 10008 Unknown Message for every row.
  */
 export function quoteNumericSnowflakeIds(text: string): string {
-  let out = text
-    .replace(/([{,]\s*)"ID":\s*(\d+)/g, '$1"ID":"$2"')
-    .replace(
-      /([{,]\s*)"(id|channel_id|guild_id|user_id|message_id|owner_id|recipient_id)":\s*(\d+)/gi,
-      '$1"$2":"$3"',
-    )
-
-  // Older channel.json DMs ship recipients as bare numbers in an array.
-  out = out.replace(
-    /"recipients"\s*:\s*\[([^\]]*)\]/gi,
-    (_match, inner: string) =>
-      `"recipients":[${inner.replace(
-        /(^|,)(\s*)(\d+)(\s*)(?=,|$)/g,
-        '$1$2"$3"$4',
-      )}]`,
+  const quoted = text.replace(
+    /([{,]\s*"(?:id|channel_id|guild_id|user_id|message_id|owner_id|recipient_id)"\s*:\s*)(\d+)(?=\s*[,}])/gi,
+    '$1"$2"',
   )
+  if (!/"recipients"\s*:/i.test(quoted)) return quoted
 
-  return out
+  // Keep strings intact, including escaped quotes, commas and brackets in names.
+  // Only direct integer elements of a recipients array are snowflakes.
+  const arrays: boolean[] = []
+  return quoted.replace(/"recipients"\s*:\s*\[|"(?:[^"\\]|\\.)*"|[[\]{}]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gi, token => {
+    if (token.endsWith('[') || token === '{') arrays.push(token.startsWith('"'))
+    else if (token === ']' || token === '}') arrays.pop()
+    else if (arrays.at(-1) && /^\d+$/.test(token)) return '"' + token + '"'
+    return token
+  })
 }
 
 function stripBlankRowsFromJson(json: unknown): { value: unknown; removed: number } {
@@ -1645,11 +1567,17 @@ function isMessagesIndexPath(path: string): boolean {
   )
 }
 
+function isLooseMessagesFile(path: string): boolean {
+  const parts = normalizePath(path).split('/').filter(Boolean)
+  const index = findSegmentIndex(parts, 'messages')
+  return index !== -1 && parts.length === index + 2
+}
+
 function getConversationId(path: string): string | undefined {
   const parts = normalizePath(path).split('/').filter(Boolean)
   const messagesIndex = findSegmentIndex(parts, 'messages')
 
-  if (messagesIndex === -1 || parts.length < messagesIndex + 2) {
+  if (messagesIndex === -1 || parts.length < messagesIndex + 3) {
     return undefined
   }
 
@@ -1736,12 +1664,9 @@ async function yieldToBrowser() {
 }
 
 function toEpochMilliseconds(value: unknown): number | undefined {
-  if (value instanceof Date) {
-    return value.getTime()
-  }
-
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value > 1_000_000_000_000 ? value : value * 1000
+    const ms = value > 1_000_000_000_000 ? value : value * 1000
+    return Math.abs(ms) <= 8.64e15 ? ms : undefined
   }
 
   if (typeof value === 'string' && value.trim()) {
@@ -1866,7 +1791,6 @@ async function buildImportLookups(
 
       lookups.serverChannels.set(channelId, {
         name: channelName,
-        guildId,
         guildName,
       })
     }
@@ -1942,13 +1866,7 @@ function resolveLookupServerName(
     return undefined
   }
 
-  const channel = lookups?.serverChannels.get(lookupId)
-
-  if (channel?.guildName) {
-    return channel.guildName
-  }
-
-  return channel?.guildId ? lookups?.serverNames[channel.guildId] : undefined
+  return lookups?.serverChannels.get(lookupId)?.guildName
 }
 
 function isAccountUserPath(path: string): boolean {
